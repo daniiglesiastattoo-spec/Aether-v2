@@ -50,6 +50,10 @@ data class AetherState(
 
     var erroresRecientes: MutableList<String> = mutableListOf(),
 
+    var appsTotalesDetectadas: Int = 0,
+    var appsEjecutablesDetectadas: Int = 0,
+    var dbVersion: Int = 8,
+
     var timestamp: Long = System.currentTimeMillis()
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
@@ -66,6 +70,9 @@ data class AetherState(
         put("ram_baja", ramBaja)
         put("red_tipo", redTipo)
         put("errores_recientes", JSONArray(erroresRecientes))
+        put("apps_totales_detectadas", appsTotalesDetectadas)
+        put("apps_ejecutables_detectadas", appsEjecutablesDetectadas)
+        put("db_version", dbVersion)
         put("timestamp", timestamp)
     }
 
@@ -78,6 +85,7 @@ data class AetherState(
         if (ramBaja)
             partes.add("ADVERTENCIA: memoria baja (${ramDisponibleMb}MB libres) — evita inferencia local.")
         partes.add("Red: $redTipo.")
+        partes.add("Control de Apps: $appsEjecutablesDetectadas ejecutables ($appsTotalesDetectadas paquetes totales indexados en DB v$dbVersion).")
         if (erroresRecientes.isNotEmpty())
             partes.add("Fallos recientes: ${erroresRecientes.takeLast(3).joinToString("; ")}.")
         if (conclusionReflexion.isNotBlank())
@@ -94,7 +102,10 @@ data class AetherState(
             nivelActivacion = json.optDouble("nivel_activacion", 0.0).toFloat(),
             ultimaInteraccion = json.optLong("ultima_interaccion", 0L),
             interaccionesHoy = json.optInt("interacciones_hoy", 0),
-            erroresRecientes = json.optJSONArray("errores_recientes").toMutableStringList()
+            erroresRecientes = json.optJSONArray("errores_recientes").toMutableStringList(),
+            appsTotalesDetectadas = json.optInt("apps_totales_detectadas", 0),
+            appsEjecutablesDetectadas = json.optInt("apps_ejecutables_detectadas", 0),
+            dbVersion = json.optInt("db_version", 8)
         )
 
         private fun JSONArray?.toMutableStringList(): MutableList<String> {
@@ -106,45 +117,67 @@ data class AetherState(
 }
 
 class StateRepository(context: Context) :
-    SQLiteOpenHelper(context, "aether_state.db", null, 1) {
+    SQLiteOpenHelper(context, "aether_state.db", null, 2) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
-            """CREATE TABLE snapshot (
+            """CREATE TABLE IF NOT EXISTS snapshot (
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 json TEXT NOT NULL,
                 updated_at INTEGER NOT NULL
             )"""
         )
         db.execSQL(
-            """CREATE TABLE historial (
+            """CREATE TABLE IF NOT EXISTS historial (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 json TEXT NOT NULL,
                 created_at INTEGER NOT NULL
             )"""
         )
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS app_sync_metadata (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                total_packages INTEGER NOT NULL,
+                launchable_apps INTEGER NOT NULL,
+                synced_at INTEGER NOT NULL
+            )"""
+        )
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) { }
+    override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {
+        if (old < 2) {
+            db.execSQL(
+                """CREATE TABLE IF NOT EXISTS app_sync_metadata (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    total_packages INTEGER NOT NULL,
+                    launchable_apps INTEGER NOT NULL,
+                    synced_at INTEGER NOT NULL
+                )"""
+            )
+        }
+    }
 
     fun guardar(state: AetherState, archivarEnHistorial: Boolean = false) {
         val ahora = System.currentTimeMillis()
         val json = state.toJson().toString()
-        writableDatabase.use { db ->
+        val db = writableDatabase
+        db.execSQL(
+            "INSERT OR REPLACE INTO snapshot (id, json, updated_at) VALUES (1, ?, ?)",
+            arrayOf<Any>(json, ahora)
+        )
+        db.execSQL(
+            "INSERT OR REPLACE INTO app_sync_metadata (id, total_packages, launchable_apps, synced_at) VALUES (1, ?, ?, ?)",
+            arrayOf<Any>(state.appsTotalesDetectadas, state.appsEjecutablesDetectadas, ahora)
+        )
+        if (archivarEnHistorial) {
+            db.insert("historial", null, ContentValues().apply {
+                put("json", json)
+                put("created_at", ahora)
+            })
             db.execSQL(
-                "INSERT OR REPLACE INTO snapshot (id, json, updated_at) VALUES (1, ?, ?)",
-                arrayOf(json, ahora)
+                "DELETE FROM historial WHERE id NOT IN " +
+                "(SELECT id FROM historial ORDER BY id DESC LIMIT 500)"
             )
-            if (archivarEnHistorial) {
-                db.insert("historial", null, ContentValues().apply {
-                    put("json", json)
-                    put("created_at", ahora)
-                })
-                db.execSQL(
-                    "DELETE FROM historial WHERE id NOT IN " +
-                    "(SELECT id FROM historial ORDER BY id DESC LIMIT 500)"
-                )
-            }
         }
     }
 
@@ -192,6 +225,22 @@ class AetherCoreService : Service() {
             instancia?.persistir()
         }
 
+        fun actualizarCatalogoApps(totales: Int, ejecutables: Int) {
+            estado.appsTotalesDetectadas = totales
+            estado.appsEjecutablesDetectadas = ejecutables
+            estado.dbVersion = 8
+            instancia?.persistir()
+        }
+
+        fun sincronizarContadorMonotono(totalExchanges: Int) {
+            estado.ultimaInteraccion = System.currentTimeMillis()
+            if (totalExchanges > estado.interaccionesHoy) {
+                estado.interaccionesHoy = totalExchanges
+            }
+            estado.nivelActivacion = 1.0f
+            instancia?.persistir()
+        }
+
         fun registrarError(modulo: String, detalle: String) {
             val entrada = "[$modulo] $detalle"
             estado.erroresRecientes.add(entrada)
@@ -233,13 +282,15 @@ class AetherCoreService : Service() {
 
         repo.cargar()?.let { previo ->
             estado = previo
-            if (!esMismoDia(previo.timestamp, System.currentTimeMillis()))
-                estado.interaccionesHoy = 0
+            estado.dbVersion = 8
         }
 
         crearCanalNotificacion()
         startForeground(NOTIF_ID, construirNotificacion())
         iniciarLatido()
+        scope.launch {
+            com.example.manager.DeviceAppManager.syncAllDeviceApps(applicationContext)
+        }
         // Programar actualizacion automatica semanal
         val updateRequest = PeriodicWorkRequestBuilder<UpdateWorker>(7, TimeUnit.DAYS)
             .build()

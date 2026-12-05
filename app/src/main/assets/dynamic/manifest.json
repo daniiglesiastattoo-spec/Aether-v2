@@ -1,0 +1,40 @@
+{
+  "contract_version": "1.0",
+  "bundle_version": 1,
+  "generated_at_ms": 1764840000000,
+  "active_modules": [
+    "agents.agent_router",
+    "agents.local_tools",
+    "prompts.prompt_composer"
+  ],
+  "files": {
+    "bridge_entry.py": {
+      "sha256": "169b3cdc836939f67b2b0cfaff8437572420597eaaffceb432deb892c5c09ace",
+      "size_bytes": 6053
+    },
+    "agents/__init__.py": {
+      "sha256": "a2d4b0b9c1acd87228efddee5cf642ad8c88b78da5194286d4eea9b6348e5d65",
+      "size_bytes": 50
+    },
+    "agents/local_tools.py": {
+      "sha256": "565fd961f142f0fdd9df45eca9bc1a26732b2c898360282db6c5730ac03b2502",
+      "size_bytes": 2622
+    },
+    "agents/agent_router.py": {
+      "sha256": "dbfb66276c9ef9975769c4574269c27891a93d1344dc18d6b674f7bad518be8b",
+      "size_bytes": 2355
+    },
+    "prompts/__init__.py": {
+      "sha256": "fbdecac47390d13f5033a6071089e08f8aa722c71cf2dad6b65b69374b587c48",
+      "size_bytes": 51
+    },
+    "prompts/templates.json": {
+      "sha256": "939c6600290353a90e650fe1888ad6d4bd31345e8971be3f85dfa377cfbaeaab",
+      "size_bytes": 748
+    },
+    "prompts/prompt_composer.py": {
+      "sha256": "235e67646f76df81f3895b9a8a4ab30b1e3b037503284aec24a1fc8f8ac0b362",
+      "size_bytes": 4870
+    }
+  }
+}

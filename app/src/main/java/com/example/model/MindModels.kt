@@ -3,7 +3,10 @@ package com.example.model
 data class NodeItem(
     val name: String,
     val type: String = "concept",
-    val weight: Float
+    val weight: Float,
+    val source: String = "base",
+    val summary: String = "",
+    val updatedAtMs: Long = 0L
 )
 
 data class BeliefItem(
@@ -16,7 +19,9 @@ data class BeliefItem(
 data class IntrospectionItem(
     val type: String,
     val content: String,
-    val timestamp: String
+    val timestamp: String,
+    val source: String = "motor_local",
+    val relatedConcepts: List<String> = emptyList()
 )
 
 data class VisionItem(

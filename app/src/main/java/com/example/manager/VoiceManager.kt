@@ -157,8 +157,24 @@ class VoiceManagerImpl(private val context: Context) : VoiceManager {
                 mainHandler.post { onComplete() }
             }
         })
-        val cleanText = text.replace("*", "")
+        val cleanText = prepareSpeechText(text)
         textToSpeech?.speak(cleanText, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+    }
+
+    companion object {
+        private val AETHER_VARIANTS_REGEX = Regex(
+            """(?i)\bA\.E\.T\.H\.E\.R\.?(?=\s|$|[,;:!?])|\b(?:A[\s.\-_/]*E[\s.\-_/]*T[\s.\-_/]*H[\s.\-_/]*E[\s.\-_/]*R|AE[\s.\-_/]+THER|AÉTHER|ÁETHER)\b"""
+        )
+
+        fun prepareSpeechText(rawText: String): String {
+            return rawText
+                .replace("*", "")
+                .replace("#", "")
+                .replace("`", "")
+                .replace(AETHER_VARIANTS_REGEX, "Aether")
+                .replace(Regex("\\s{2,}"), " ")
+                .trim()
+        }
     }
 
     override fun stopSpeaking() {

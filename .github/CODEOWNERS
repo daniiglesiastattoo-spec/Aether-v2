@@ -1,0 +1,23 @@
+# Reglas CODEOWNERS de AETHER (rama main protegida)
+# Cualquier PR que toque el núcleo inmutable, la configuración de firma,
+# permisos o los workflows CI/CD exige revisión explícita del propietario.
+
+/.github/ @DaniIglesias
+/app/build.gradle.kts @DaniIglesias
+/build.gradle.kts @DaniIglesias
+/settings.gradle.kts @DaniIglesias
+/app/src/main/AndroidManifest.xml @DaniIglesias
+
+# Núcleo inmutable de autoedición y Vía B
+/app/src/main/java/com/example/evolution/SelfEditPolicyAndCore.kt @DaniIglesias
+/app/src/main/java/com/example/evolution/SelfEditPipeline.kt @DaniIglesias
+/app/src/main/java/com/example/evolution/GitHubPrPublisher.kt @DaniIglesias
+/app/src/main/java/com/example/evolution/GitHubTokenStore.kt @DaniIglesias
+/app/src/main/java/com/example/evolution/RuntimePatchBridge.kt @DaniIglesias
+/app/src/main/java/com/example/manager/VeritasGate.kt @DaniIglesias
+
+# Contrato Kotlin <-> Python y puntos de entrada fijos
+/app/src/main/java/com/example/dynamic/DynamicContract.kt @DaniIglesias
+/app/src/main/java/com/example/dynamic/DynamicLayerManager.kt @DaniIglesias
+/app/src/main/assets/dynamic/bridge_entry.py @DaniIglesias
+/app/src/main/python/aether_dynamic_host.py @DaniIglesias

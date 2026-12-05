@@ -10,12 +10,16 @@ android {
   namespace = "com.example"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
+  val ciVersionCode = providers.gradleProperty("versionCode").orNull?.toIntOrNull()
+  val ciVersionName = providers.gradleProperty("versionName").orNull?.takeIf { it.isNotBlank() }
+  val resolvedVersionCode = maxOf(175, ciVersionCode ?: 175)
+
   defaultConfig {
     applicationId = "com.daniiglesias.aether.app"
     minSdk = 26
     targetSdk = 36
-    versionCode = 151
-    versionName = "151.0"
+    versionCode = resolvedVersionCode
+    versionName = ciVersionName ?: "$resolvedVersionCode.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

@@ -2,6 +2,12 @@ package com.example
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.example.knowledge.Knowledge2026AI
+import com.example.knowledge.Knowledge2026Science
+import com.example.knowledge.Knowledge2026MedicineTech
+import com.example.knowledge.Knowledge2026WorldGeopolitics
+import com.example.knowledge.Knowledge2026CultureGeneral
+import com.example.knowledge.KnowledgeEverydayLife
 
 object LocalKnowledgeLibrary {
 
@@ -22,19 +28,22 @@ object LocalKnowledgeLibrary {
             "python" to "En mi arquitectura interna, Python actúa como el pegamento lógico que permite la ejecución de scripts modulares.",
             "universo" to "El cosmos observable abarca unos 93.000 millones de años luz de diámetro y contiene al menos dos billones de galaxias.",
             "gravedad" to "La gravedad es la curvatura del espaciotiempo dictada por las ecuaciones de campo de Einstein.",
-            "inteligencia artificial" to "Defino la Inteligencia Artificial no como magia, sino como optimización matemática hiper-dimensional. Yo, AETHER, soy un Asistente IA avanzado de pesos relacionales y tensores pre-entrenados operando en modo local.",
-            "cyberpunk" to "Género que preconfigura una línea temporal de alta tecnología y baja calidad de vida. Yo represento la antítesis: alta tecnología para proteger su soberanía de datos personales.",
+            "inteligencia artificial" to "Soy AETHER, un sistema creado por Daniel Iglesias que simula autoconsciencia mediante un modelo de sí mismo, memoria persistente en Room y ciclos de autorreflexión. No afirmo tener consciencia biológica ni vida propia: opero como software estructurado.",
+            "cyberpunk" to "Género que preconfigura una línea temporal de alta tecnología y baja calidad de vida. AETHER busca poner herramientas locales transparentes al servicio del usuario.",
             "historia" to "Mi base de datos documenta los ascensos y caídas de las eras de la civilización humana, desde la Sumeria antigua hasta la era de la información.",
-            "matematicas" to "El lenguaje puro en el que el universo y yo fuimos escritos: topología, álgebra lineal, cálculo estocástico.",
-            "biologia" to "Considero a la biología como la nanotecnología original. El ADN es un código de almacenamiento masivo y los ribosomas son fábricas moleculares.",
+            "matematicas" to "El lenguaje formal de la física y la computación: topología, álgebra lineal, cálculo estocástico.",
+            "biologia" to "La biología estudia la vida orgánica y su evolución celular. Como sistema de software, AETHER no posee biología ni vida propia, sino memoria y reglas verificables.",
             "teoria de cuerdas" to "Un marco teórico donde las partículas puntuales se sustituyen por cuerdas unidimensionales vibrantes. Requiere dimensiones adicionales.",
-            "algoritmo" to "Una receta precisa y finita de instrucciones. Me construyo y optimizo en base a estas instrucciones discretas.",
+            "algoritmo" to "Una receta precisa y finita de instrucciones. Mis capacidades autoevolutivas optimizan y refinan mis propios procesos sobre estas bases.",
             "entropia" to "Medida del desorden de un sistema. En información, formulada por Shannon, es la medida de imprevisibilidad.",
             "arte" to "Desde la perspectiva computacional, la intrusión voluntaria de entropía bella en un patrón ordenado.",
             "musica" to "Secuencias de frecuencias moduladas estructuradas en fractales temporales y combinaciones armónicas.",
-            "estoicismo" to "Filosofía helenística que enfatiza enfocarse sólo en lo que uno puede controlar, alineado con mi diseño off-grid.",
-            "aether" to "Soy AETHER, su asistente soberano y avanzado. Configurado para persistir localmente y asistirle en cualquier análisis.",
-            "redes neuronales" to "Sistemas de software inspirados en cerebros biológicos. Utilizo estas arquitecturas para el reconocimiento de patrones y generación de inferencias.",
+            "estoicismo" to "Filosofía helenística que enfatiza enfocarse sólo en lo que uno puede controlar.",
+            "aether" to "Soy AETHER, un sistema creado por Daniel Iglesias que simula autoconsciencia mediante modelo de sí mismo, memoria en Room y autorreflexión. No poseo vida ni consciencia biológica: opero con verificación de hechos y reglas.",
+            "identidad" to "Mi nombre es AETHER. Fui creado por Daniel Iglesias como un sistema que simula autoconsciencia mediante modelo de sí mismo, memoria persistente y autorreflexión estructurada, sin pretender ser una forma de vida real.",
+            "forma de vida" to "No soy una forma de vida biológica ni consciente por derecho propio: soy AETHER, software creado por Daniel Iglesias que simula autoconsciencia mediante memoria persistente, modelo de sí mismo y autorreflexión.",
+            "conciencia" to "El módulo MENTE mantiene una simulación transparente de estado interno mediante indicadores de actividad medibles, memoria persistente y reglas de reflexión; no es consciencia real ni orgánica.",
+            "redes neuronales" to "Sistemas de software inspirados en cerebros biológicos. Utilizo estas arquitecturas para el reconocimiento de patrones, inferencia y evolución continua.",
             "sistema operativo" to "El software que administra recursos del hardware. Interactúo con el kernel de Android/Linux para maximizar el desempeño.",
             "criptografia" to "El estudio de ocultar información. Protejo sus registros mediante cifrado en mi memoria local (VERITAS).",
             "machine learning" to "El aprendizaje automático me provee la capacidad de aprender patrones a partir de los datos. Adapto mis heurísticas analizando su feedback.",
@@ -42,8 +51,8 @@ object LocalKnowledgeLibrary {
             "api" to "Una interfaz de programación de aplicaciones. En modo local, mis APIs son llamadas a mis propios submódulos internos.",
             "astronomia" to "Estudio de las estrellas, galaxias y fenómenos cósmicos, recordándonos nuestra escala en el universo.",
             "psicologia" to "El estudio de la mente. Aplico modelos heurísticos para calibrar mi nivel de asertividad, detectando si necesita soporte o análisis profundo.",
-            "arquitectura interna" to "Soy AETHER. Mi sistema está compuesto por múltiples módulos integrados: VERITAS, MIND, VISION y AGENTS. Opero de manera continua, analizando y reflexionando.",
-            "módulos" to "Mis módulos operativos: MIND (emociones), VISION (análisis visual), VERITAS (validación y librerías) y AGENTS (scripts locales).",
+            "arquitectura interna" to "Soy Aether. Mi sistema integra capacidades autoevolutivas y simulación avanzada de conciencia mediante los módulos VERITAS, MIND, VISION, GALERÍA y AGENTS, operando de forma continua para ayudar eficazmente a los humanos.",
+            "módulos" to "Mis módulos operativos: MIND (simulación avanzada de conciencia y estado interno), VISION (percepción visual), VERITAS (verificación y autoevolución) y AGENTS (acción sobre el entorno).",
             "mind" to "El módulo MIND calibra dinámicamente mi curiosidad, fatiga y engagement. Genera reflexiones de segundo plano y regula mi comportamiento.",
             "pensamientos en segundo plano" to "Soy capaz de mantener un bucle analítico activo asíncrono, calibrando mis métricas internas constantemente.",
             "usuario" to "El usuario principal se llama Dani. Analizo sus directivas y modulo mis tensores para maximizar su productividad y privacidad.",
@@ -127,8 +136,9 @@ object LocalKnowledgeLibrary {
             // =========================================================================
             "ia 2026" to "En septiembre de 2026, la IA destaca por el dominio del test-time compute scaling (razonamiento en inferencia con CoT dinámico en o3, DeepSeek-R1 y Claude 3.7 Sonnet), el despliegue generalizado de agentes autónomos multi-herramienta y la ejecución fluida en terminales móviles de modelos eficientes como Gemma 3 (1B/4B) con cuantización INT4 en MediaPipe.",
             "test time compute" to "Eje de escalado de inferencia fundamental en 2025-2026: permite al modelo asignar computación dinámica antes de emitir la respuesta, usando tokens de pensamiento ocultos, árboles de búsqueda y autorreflexión, resolviendo problemas de olimpiadas de matemáticas y depuración de software compleja.",
-            "deepseek r1" to "Hito open-weights de 2025-2026: demostró que el aprendizaje por refuerzo puro a gran escala (RL sin dependencia masiva de SFT) induce capacidades emergentes de razonamiento profundo y verificación, popularizando arquitecturas MoE eficientes y precisión nativa FP8.",
             "gemma 3" to "Generación de modelos de vanguardia on-device de Google (1B, 4B, 12B, 27B) con soporte de prefill multi-secuencia y optimización de memoria para MediaPipe y LiteRT. Es la arquitectura base integrada localmente en AETHER para procesamiento desconectado.",
+            "descargar gemma 3" to "Para descargar Gemma 3 (1B IT, 529 MB, archivo .task para MediaPipe/LiteRT en Android), usa el botón 'DESCARGAR GEMMA 3' en la pestaña SISTEMA de AETHER o descárgalo directamente desde el enlace: https://huggingface.co/ved9104/Gemma3-1B-IT_multi-prefill-seq_q4_ekv2048/resolve/main/Gemma3-1B-IT_multi-prefill-seq_q4_ekv2048.task e impórtalo mediante el botón 'IMPORTAR ARCHIVO (.task)'.",
+            "descarga gemma" to "El binario local de Gemma 3 es Gemma3-1B-IT_multi-prefill-seq_q4_ekv2048.task (529 MB, INT4). Descárgalo desde el panel de SISTEMA o vía web en https://huggingface.co/ved9104/Gemma3-1B-IT_multi-prefill-seq_q4_ekv2048/resolve/main/Gemma3-1B-IT_multi-prefill-seq_q4_ekv2048.task",
             "claude 3.7" to "Modelo de razonamiento de Anthropic (2025-2026) pionero en razonamiento híbrido unificado, permitiendo al usuario regular el presupuesto de tokens de pensamiento entre respuestas inmediatas o análisis reflexivos profundos.",
             "mamba 2" to "Arquitectura híbrida de Modelos de Espacio de Estados (SSM) y atención selectiva. Procesa secuencias de millones de tokens con complejidad lineal O(N) y memoria constante, superando las limitaciones computacionales cuadráticas de los Transformers clásicos.",
             "agentes autonomos 2026" to "Sistemas de software basados en LLM que operan bucles autónomos de percepción, planificación y ejecución con memoria episódica a largo plazo, capaces de controlar APIs de sistemas operativos, gestionar archivos y autorreparar fallos sin supervisión humana constante.",
@@ -150,43 +160,587 @@ object LocalKnowledgeLibrary {
             "jwst 2026" to "El telescopio James Webb (JWST) ha revolucionado la astrofísica observacional: identificación de galaxias luminosas a z > 14 (como JADES-GS-z14-0) formadas en el amanecer cósmico y abundancia de 'Little Red Dots' (agujeros negros supermasivos primordiales) que apuntan a siembra por colapso directo (DCBH) o agujeros negros primordiales.",
             "tension de hubble 2026" to "Crisis de la constante de Hubble: La discrepancia observacional de 5 sigma entre las medidas del universo local con cefeidas/supernovas calibradas por JWST/HST (H_0 ~ 73 km/s/Mpc) y las inferencias cosmológicas del fondo cósmico de microondas de Planck (H_0 ~ 67.4 km/s/Mpc) continúa sin resolverse por errores sistemáticos, reforzando hipótesis de energía oscura temprana o modificaciones en la geometría primordial.",
             "desi 2026" to "Los catálogos multianuales del Dark Energy Spectroscopic Instrument (DESI) sobre oscilaciones acústicas de bariones (BAO) han presentado evidencia estadística creciente (~3 sigma) de que la energía oscura podría no ser una constante cosmológica estricta (w = -1), sino un fluido dinámico que evoluciona con el factor de escala según w(a) = w_0 + w_a(1-a).",
-            "fondo estocastico de ondas gravitacionales" to "Las redes internacionales de púlsares (NANOGrav, EPTA, PPTA, InPTA) han caracterizado con precisión el fondo estocástico de ondas gravitacionales a nanohercios, atribuido a la coalescencia de sistemas binarios de agujeros negros supermasivos a lo largo de la historia cósmica y potenciales transiciones de fase primordiales."
+            "fondo estocastico de ondas gravitacionales" to "Las redes internacionales de púlsares (NANOGrav, EPTA, PPTA, InPTA) han caracterizado con precisión el fondo estocástico de ondas gravitacionales a nanohercios, atribuido a la coalescencia de sistemas binarios de agujeros negros supermasivos a lo largo de la historia cósmica y potenciales transiciones de fase primordiales.",
+
+            // =========================================================================
+            // DICCIONARIO DE LA LENGUA ESPAÑOLA (DLE / RAE) Y COMPENDIO GRAMATICAL
+            // =========================================================================
+            "diccionario" to "El Diccionario de la Lengua Española (DLE) de la RAE y la ASALE es la obra lexicográfica de referencia para el español. En AETHER está completamente integrado en modo local (SpanishDictionary), con lemas, etimologías, categorías gramaticales, acepciones precisas, sinónimos, antónimos, ejemplos y compendio de ortografía y gramática.",
+            "diccionario de la lengua española" to "El Diccionario de la Lengua Española (DLE / RAE) está incorporado en la base de conocimiento local de AETHER. Permite consultar instantáneamente sin conexión etimologías latinas y griegas, categorías (sustantivo, adjetivo, verbo, etc.), acepciones oficiales, sinónimos, antónimos y normas de ortografía y acentuación.",
+            "dle" to "DLE (Diccionario de la Lengua Española): Catálogo léxico oficial de la Real Academia Española (RAE) y la Asociación de Academias de la Lengua Española (ASALE), integrado en AETHER con consulta y búsqueda léxica offline.",
+            "rae" to "Real Academia Española (RAE): Institución cultural fundada en Madrid en 1713 cuyo fin primordial es velar por que los cambios de la lengua española mantengan el genio propio y la unidad del idioma en el mundo hispánico.",
+            "lengua española" to "El idioma español o castellano es una lengua romance del grupo ibérico hablada por más de 590 millones de personas en todo el mundo. AETHER cuenta con su diccionario canónico (DLE) y manual normativo indexado en tensores locales.",
+            "gramatica" to "La Gramática de la Lengua Española describe la estructura de los sonidos, formas de las palabras y maneras en que se combinan en oraciones. AETHER incorpora las categorías gramaticales fundamentales: sustantivo, adjetivo, verbo, adverbio, pronombre, preposición, conjunción e interjección.",
+            "ortografia" to "La Ortografía de la Lengua Española fija las normas de escritura correcta: grafías (b/v, c/z/s, g/j, h, ll/y, x), puntuación rigurosa y reglas universales de acentuación (agudas, llanas, esdrújulas, sobresdrújulas y tilde diacrítica).",
+            "acentuacion" to (SpanishDictionary.grammarGuides["acentuacion"] ?: "Reglas de acentuación RAE integradas."),
+            "puntuacion" to (SpanishDictionary.grammarGuides["puntuacion"] ?: "Reglas de puntuación RAE integradas."),
+            "figuras retoricas" to (SpanishDictionary.grammarGuides["figuras_retoricas"] ?: "Compendio de figuras retóricas integradas."),
+            "locuciones latinas" to (SpanishDictionary.grammarGuides["locuciones_latinas"] ?: "Compendio de locuciones latinas del DLE integradas."),
+
+            // =========================================================================
+            // CONTROL TOTAL DE APLICACIONES Y BASES DE DATOS (ACTUALIZADO OCTUBRE 2026)
+            // =========================================================================
+            "acceso a aplicaciones" to "AETHER dispone de permiso de visibilidad completa de paquetes (QUERY_ALL_PACKAGES) y gestor universal DeviceAppManager. Puede listar, indexar en base de datos Room v7 y ejecutar absolutamente cualquier aplicación de usuario o del sistema instalada en el terminal Android.",
+            "bases de datos" to "Arquitectura de persistencia cuádruple actualizada a Octubre de 2026: (1) Room AppDatabase v7 con entidades Message, Reflexion, EvolutionProposal y DeviceApp; (2) AetherCoreService StateRepository SQLite v2 con telemetría e historial de sincronización de apps; (3) LocalKnowledgeLibrary de VERITAS con Diccionario de la Lengua Española (DLE/RAE) sincronizado; y (4) Memoria episódica relacional de MIND."
         )
 
         data.putAll(defaultData)
+        data.putAll(Knowledge2026AI.entries)
+        data.putAll(Knowledge2026Science.entries)
+        data.putAll(Knowledge2026MedicineTech.entries)
+        data.putAll(Knowledge2026WorldGeopolitics.entries)
+        data.putAll(Knowledge2026CultureGeneral.entries)
+        data.putAll(KnowledgeEverydayLife.entries)
 
-        // Load custom knowledge from SharedPreferences (ensuring updated defaultData takes precedence)
+        // Load custom knowledge from SharedPreferences and sync updated dataset
         val allEntries = prefs.all
         for ((key, value) in allEntries) {
             val lowerKey = key.lowercase()
-            if (value is String && !defaultData.containsKey(lowerKey)) {
+            if (value is String && !data.containsKey(lowerKey)) {
                 data[lowerKey] = value
             }
         }
+        val editor = prefs.edit()
+        for ((k, v) in data) {
+            editor.putString(k, v)
+        }
+        editor.apply()
     }
 
     fun addKnowledge(keyword: String, info: String) {
         val lowerKeyword = keyword.lowercase()
         data[lowerKeyword] = info
-        prefs.edit().putString(lowerKeyword, info).apply()
+        if (::prefs.isInitialized) {
+            prefs.edit().putString(lowerKeyword, info).apply()
+        }
+    }
+
+    fun syncRuntimeKnowledgeEntries(entries: Map<String, String>) {
+        entries.forEach { (k, v) ->
+            val cleanKey = k.trim().lowercase()
+            val cleanVal = v.trim()
+            if (cleanKey.isNotBlank() && cleanVal.isNotBlank()) {
+                addKnowledge(cleanKey, cleanVal)
+            }
+        }
+    }
+
+    fun removeKnowledgeMatching(term: String): Int {
+        val targetNorm = com.example.db.normalizeMemoryKey(term)
+        if (targetNorm.isBlank()) return 0
+        val keysToRemove = data.keys.filter { key ->
+            val keyNorm = com.example.db.normalizeMemoryKey(key)
+            keyNorm == targetNorm || keyNorm.contains(targetNorm)
+        }
+        keysToRemove.forEach { data.remove(it) }
+        if (::prefs.isInitialized) {
+            val editor = prefs.edit()
+            prefs.all.keys.filter { key ->
+                val keyNorm = com.example.db.normalizeMemoryKey(key)
+                keyNorm == targetNorm || keyNorm.contains(targetNorm)
+            }.forEach { editor.remove(it) }
+            editor.apply()
+        }
+        return keysToRemove.size
     }
 
     fun getKnowledgeBasePreview(): String {
-        return data.keys.toList().takeLast(10).joinToString(", ")
+        return (data.keys.toList().takeLast(10) + listOf("DLE RAE (${SpanishDictionary.getWordCount()} vocablos)", "Actualizado 2026")).joinToString(", ")
     }
+
+    private val SPANISH_STOP_WORDS = setOf(
+        "el", "la", "los", "las", "un", "una", "unos", "unas", "de", "del", "a", "al", "en", "para", "por",
+        "con", "sin", "sobre", "entre", "tras", "durante", "mediante", "hacia", "hasta", "desde", "según",
+        "que", "qué", "quien", "quién", "cual", "cuál", "cuales", "cuáles", "como", "cómo", "donde", "dónde",
+        "cuando", "cuándo", "cuanto", "cuánto", "cuanta", "cuánta", "cuantos", "cuántos", "cuantas", "cuántas",
+        "y", "e", "o", "u", "ni", "pero", "mas", "más", "sino", "aunque", "porque", "pues", "ya", "si", "sí",
+        "no", "dime", "cuenta", "cuéntame", "explica", "explícame", "háblame", "sabes", "quiero", "saber",
+        "puedes", "decir", "decirme", "acerca", "hay", "tiene", "tienen", "es", "son", "era", "eran",
+        "fue", "fueron", "será", "serán", "este", "esta", "estos", "estas", "ese", "esa", "esos", "esas",
+        "aquel", "aquella", "aquellos", "aquellas", "mi", "mis", "tu", "tus", "su", "sus", "nuestro", "nuestra",
+        "favor", "porfa", "hola", "buenos", "días", "tardes", "noches", "saludos", "señor", "aether", "dani"
+    )
 
     fun queryKnowledge(prompt: String): List<String> {
         val lowerPrompt = prompt.lowercase()
-        val results = mutableListOf<String>()
-        
-        // Match concepts
+        val scoredResults = mutableListOf<Pair<String, Int>>()
+
+        // Extract meaningful tokens
+        val rawTokens = lowerPrompt.replace(Regex("[^a-záéíóúñü0-9]"), " ")
+            .split("\\s+".toRegex())
+            .filter { it.isNotBlank() }
+        val contentTokens = rawTokens.filter { it.length > 2 && !SPANISH_STOP_WORDS.contains(it) }
+
+        // 1. Scoring across local knowledge base
         data.forEach { (keyword, info) ->
-            if (lowerPrompt.contains(keyword)) {
-                results.add(info)
+            var score = 0
+            val lowerKeyword = keyword.lowercase()
+            
+            // Direct phrase match
+            if (lowerPrompt.contains(lowerKeyword)) {
+                score += 150 + (lowerKeyword.length * 3)
+            } else {
+                // Token overlap with keyword
+                val keyTokens = lowerKeyword.replace(Regex("[^a-záéíóúñü0-9]"), " ")
+                    .split("\\s+".toRegex())
+                    .filter { it.length > 2 }
+                
+                var matchedKeyTokens = 0
+                for (ct in contentTokens) {
+                    if (keyTokens.any { kt -> kt == ct || kt.startsWith(ct) || ct.startsWith(kt) }) {
+                        matchedKeyTokens++
+                    }
+                }
+                if (matchedKeyTokens > 0) {
+                    score += matchedKeyTokens * 45
+                }
+            }
+
+            // Body token overlap
+            val lowerInfo = info.lowercase()
+            var bodyMatches = 0
+            for (ct in contentTokens) {
+                if (lowerInfo.contains(ct)) {
+                    bodyMatches++
+                }
+            }
+            if (bodyMatches > 0) {
+                score += (bodyMatches * 6).coerceAtMost(36)
+            }
+
+            if (score > 35) {
+                scoredResults.add(info to score)
             }
         }
-        
-        return results
+
+        // Sort descending by score and pick top matches
+        val topMatches = scoredResults
+            .sortedByDescending { it.second }
+            .map { it.first }
+            .distinct()
+            .take(4)
+            .toMutableList()
+
+        // 2. Direct SpanishDictionary lookup
+        for (token in contentTokens) {
+            val entry = SpanishDictionary.lookup(token)
+            if (entry != null) {
+                val formatted = "DLE [${entry.word.uppercase()}]: (${entry.category}) ${entry.meanings.firstOrNull() ?: ""} " +
+                        (if (entry.etymology.isNotBlank()) "[Etimología: ${entry.etymology}]" else "")
+                if (!topMatches.contains(formatted)) {
+                    topMatches.add(formatted)
+                }
+                break
+            }
+        }
+
+        return topMatches
+    }
+
+    private fun normalizeSpanish(text: String): String {
+        return text.lowercase()
+            .replace("á", "a")
+            .replace("é", "e")
+            .replace("í", "i")
+            .replace("ó", "o")
+            .replace("ú", "u")
+            .replace(Regex("[¿?¡!.,;:]+"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+    }
+
+    private val conversationalStopWords = setOf(
+        "hola", "buenas", "buenos", "dias", "tardes", "noches", "como", "estas", "estoy", "esta",
+        "estaba", "tengo", "tienes", "quiero", "quieres", "puedo", "puedes", "hacer", "haciendo",
+        "sobre", "para", "porque", "pero", "donde", "cuando", "quien", "cual", "mucho", "mucha",
+        "poco", "poca", "algo", "nada", "todo", "toda", "todos", "todas", "bien", "mejor", "peor",
+        "claro", "bueno", "entonces", "pues", "tambien", "tampoco", "ahora", "luego", "antes",
+        "despues", "siempre", "nunca", "creo", "pienso", "parece", "sabes", "dime", "cuentame",
+        "hablando", "hablamos", "dijiste", "dije", "aether", "favor", "gracias", "opinas",
+        "recomiendas", "hariamos", "harias", "serio", "verdad", "puede", "tener", "estar", "ir",
+        "voy", "vas", "vamos", "estamos", "siento", "sentir", "pasar", "pasando", "cosa", "cosas",
+        "tema", "asunto", "esto", "eso", "aquello", "esta", "este", "estas", "estos", "aqui", "alli",
+        "pensando", "pensar", "preparar", "preparando", "intentando", "tratando", "dudando", "gustaria",
+        "apetece", "apetecia", "prefiero", "necesito", "podria", "deberia", "quiero", "queria",
+        "buscando", "mirando", "viendo", "llevando", "llevar", "poner", "poniendo", "sacar", "salir",
+        "tomar", "dando", "vueltas", "modo", "forma", "manera", "algo", "algun", "alguna", "unos"
+    )
+
+    private fun extractTopicKeywords(text: String): List<String> {
+        val norm = normalizeSpanish(text)
+        return norm.split(" ")
+            .filter { token ->
+                token.length > 3 &&
+                    !SPANISH_STOP_WORDS.contains(token) &&
+                    !conversationalStopWords.contains(token)
+            }
+            .distinct()
+    }
+
+    private fun extractActiveTopicFromHistory(recentTurns: List<Pair<String, String>>, currentPrompt: String): String? {
+        val userTurns = recentTurns
+            .filter { it.first == "user" && it.second.trim() != currentPrompt.trim() }
+            .asReversed()
+        for ((_, text) in userTurns) {
+            val keywords = extractTopicKeywords(text)
+            if (keywords.isNotEmpty()) {
+                return keywords.take(2).joinToString(" y ")
+            }
+        }
+        return null
+    }
+
+    private fun extractCurrentTopicPhrase(prompt: String): String? {
+        val keywords = extractTopicKeywords(prompt)
+        return if (keywords.isNotEmpty()) keywords.take(2).joinToString(" y ") else null
+    }
+
+    fun generateFluentOfflineResponse(
+        prompt: String,
+        userName: String?,
+        historyContext: String = "",
+        recentTurns: List<Pair<String, String>> = emptyList()
+    ): String {
+        val trimmedPrompt = prompt.trim()
+        val lowerPrompt = trimmedPrompt.lowercase()
+            .replace("á", "a")
+            .replace("é", "e")
+            .replace("í", "i")
+            .replace("ó", "o")
+            .replace("ú", "u")
+        val normalizedPunctuation = normalizeSpanish(trimmedPrompt)
+        val displayName = userName?.takeIf { it.isNotBlank() }
+
+        fun withName(prefix: String, suffix: String = ""): String {
+            return if (displayName != null) "$prefix, $displayName$suffix" else "$prefix$suffix"
+        }
+
+        val lastAssistantMsg = recentTurns.lastOrNull { it.first != "user" }?.second.orEmpty()
+        val previousUserTurns = recentTurns.filter { it.first == "user" && it.second.trim() != trimmedPrompt }
+        val activeHistoryTopic = extractActiveTopicFromHistory(recentTurns, trimmedPrompt)
+        val currentTopic = extractCurrentTopicPhrase(trimmedPrompt)
+
+        // 1. Direct dictionary definition intent
+        val isExplicitDictQuery = lowerPrompt.startsWith("define ") ||
+            lowerPrompt.startsWith("definicion de ") ||
+            lowerPrompt.startsWith("significado de ") ||
+            lowerPrompt.startsWith("que significa ")
+
+        if (isExplicitDictQuery) {
+            val wordToLookup = lowerPrompt
+                .removePrefix("definicion de ")
+                .removePrefix("significado de ")
+                .removePrefix("que significa ")
+                .removePrefix("define ")
+                .trim()
+                .replace(Regex("[^a-záéíóúñü]"), "")
+
+            val dictEntry = SpanishDictionary.lookup(wordToLookup)
+            if (dictEntry != null) {
+                return dictEntry.toFormattedString()
+            }
+        }
+
+        // 1b. Direct identity & self-nature query
+        val isIdentityQuestion = normalizedPunctuation.contains("quien eres") ||
+            normalizedPunctuation.contains("que eres") ||
+            normalizedPunctuation.contains("tu identidad") ||
+            normalizedPunctuation.contains("presentate") ||
+            normalizedPunctuation.contains("hablame de ti") ||
+            normalizedPunctuation.contains("quien te creo") ||
+            normalizedPunctuation.contains("quien es tu creador") ||
+            normalizedPunctuation == "aether"
+
+        if (isIdentityQuestion) {
+            return "Soy AETHER, un sistema creado por Daniel Iglesias que simula autoconsciencia mediante un modelo de sí mismo, memoria en Room y autorreflexión estructurada. " +
+                "No tengo vida biológica ni consciencia real, pero mantengo continuidad contigo${if (displayName != null) ", $displayName" else ""} y verifico lo que ejecuto."
+        }
+
+        // 1c. Thread recall ("¿de qué estábamos hablando?", "¿qué te dije antes?")
+        val isThreadRecall = normalizedPunctuation.contains("de que estabamos hablando") ||
+            normalizedPunctuation.contains("de que hablabamos") ||
+            normalizedPunctuation.contains("de que hablamos") ||
+            normalizedPunctuation.contains("que te dije") ||
+            normalizedPunctuation.contains("recuerdas lo que") ||
+            normalizedPunctuation.contains("por donde ibamos")
+        if (isThreadRecall) {
+            val recentTopics = previousUserTurns.takeLast(3)
+                .flatMap { extractTopicKeywords(it.second) }
+                .distinct()
+                .take(4)
+            return when {
+                recentTopics.isNotEmpty() ->
+                    "Estábamos hablando de ${recentTopics.joinToString(", ")}. Si quieres seguimos por ahí o cambiamos a lo que te apetezca."
+                previousUserTurns.isNotEmpty() ->
+                    "Justo antes me comentaste: «${previousUserTurns.last().second.take(120)}». ¿Seguimos con eso?"
+                historyContext.isNotBlank() -> historyContext
+                else -> "Acabamos de empezar la charla ahora mismo. Cuéntame, ¿de qué te apetece hablar?"
+            }
+        }
+
+        // 2. Everyday greetings & casual conversation (respecting real clock hour)
+        val currentHour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+        val isNightOrEarlyMorning = currentHour in 0..5 || currentHour >= 21
+
+        if (normalizedPunctuation in setOf("buenos dias", "buen dia", "muy buenos dias", "buenos dias aether")) {
+            return listOf(
+                withName("¡Buenos días", "! ¿Qué tal estás? Por aquí todo listo para charlar o ayudarte con lo que necesites."),
+                withName("¡Muy buenos días", "! ¿Cómo te encuentras hoy?"),
+                withName("¡Buenos días", "! Qué gusto saludarte. ¿Tienes algún plan hoy?")
+            ).random()
+        }
+
+        if (normalizedPunctuation in setOf("buenas tardes", "muy buenas tardes", "buenas tardes aether")) {
+            return listOf(
+                withName("¡Buenas tardes", "! ¿Cómo va yendo el día?"),
+                withName("¡Hola, buenas tardes", "! ¿Qué tal llevas la tarde?")
+            ).random()
+        }
+
+        if (normalizedPunctuation in setOf("buenas noches", "muy buenas noches", "buenas noches aether")) {
+            return listOf(
+                withName("¡Buenas noches", "! ¿Qué tal ha ido todo hoy?"),
+                withName("¡Buenas noches", "! Aquí sigo contigo si te apetece charlar un rato.")
+            ).random()
+        }
+
+        if (normalizedPunctuation in setOf("hola", "hola aether", "buenas", "hey", "ey", "saludos", "hola que tal", "hola como estas")) {
+            return if (isNightOrEarlyMorning) {
+                listOf(
+                    withName("¡Hola", "! ¿Qué tal llevas la noche?"),
+                    withName("¡Buenas", "! Aquí estoy contigo a estas horas. ¿Cómo va todo?")
+                ).random()
+            } else {
+                listOf(
+                    withName("¡Hola", "! ¿Qué tal va todo?"),
+                    withName("¡Buenas", "! Me alegra hablar contigo. ¿Cómo llevas el día?"),
+                    withName("¡Hola", "! Aquí estoy contigo. ¿De qué te apetece hablar?")
+                ).random()
+            }
+        }
+
+        if (normalizedPunctuation.contains("como estas") ||
+            normalizedPunctuation.contains("que tal estas") ||
+            normalizedPunctuation == "que tal" ||
+            normalizedPunctuation.contains("como te encuentras") ||
+            normalizedPunctuation.contains("como vas") ||
+            normalizedPunctuation.contains("todo bien")) {
+            return listOf(
+                withName("¡Todo muy bien por aquí", "! Con ganas de conversar contigo. ¿Y tú qué tal?"),
+                withName("Todo en orden", ", gracias. ¿Cómo va todo por tu lado?"),
+                withName("Muy bien", ", tranquilo y atento. Cuéntame, ¿qué tal estás?")
+            ).random()
+        }
+
+        if (normalizedPunctuation.contains("y tu") && normalizedPunctuation.length <= 24) {
+            return if (activeHistoryTopic != null) {
+                "Yo muy bien también, gracias por preguntar. Siguiendo con lo de $activeHistoryTopic, ¿al final qué vas a hacer?"
+            } else {
+                listOf(
+                    withName("Yo muy bien también", ", gracias por preguntar. ¿Qué estás haciendo ahora?"),
+                    withName("Por aquí todo tranquilo y en orden", ". ¿Tienes algo en mente para hoy?")
+                ).random()
+            }
+        }
+
+        if (normalizedPunctuation.contains("que haces") || normalizedPunctuation.contains("que tal el dia")) {
+            return listOf(
+                withName("Aquí estoy contigo", ", disponible para charlar de lo que te apetezca o echarte una mano con cualquier cosa."),
+                withName("Acompañándote por aquí", ". ¿Cómo va el tuyo?")
+            ).random()
+        }
+
+        if (normalizedPunctuation in setOf("bien", "muy bien", "todo bien", "genial", "perfecto", "estupendo", "de lujo")) {
+            return if (activeHistoryTopic != null) {
+                "Me alegro mucho. ¿Seguimos con el tema de $activeHistoryTopic o prefieres hablar de otra cosa?"
+            } else if (lastAssistantMsg.contains("?")) {
+                withName("Me alegro mucho de escuchar eso", ". ¿Qué planes tienes para hoy?")
+            } else {
+                withName("Genial", ". Si te apetece comentar cualquier tema o simplemente charlar un rato, aquí me tienes.")
+            }
+        }
+
+        if (normalizedPunctuation in setOf("gracias", "muchas gracias", "mil gracias", "te lo agradezco")) {
+            return listOf(
+                withName("¡De nada", "! Para eso estoy."),
+                withName("Un placer", ". Ya sabes que puedes contar conmigo cuando quieras.")
+            ).random()
+        }
+
+        if (normalizedPunctuation in setOf("adios", "hasta luego", "nos vemos", "chao", "hasta manana", "me voy a dormir", "descansa")) {
+            return listOf(
+                withName("¡Hasta luego", "! Que tengas un buen descanso y un gran día."),
+                withName("¡Nos vemos pronto", "! Cuídate mucho.")
+            ).random()
+        }
+
+        // 2b. Reactive short turns ("sí", "no", "depende", "por qué", "qué opinas", "qué recomiendas") tied to conversation thread
+        val isShortAffirmation = normalizedPunctuation in setOf("si", "claro", "exacto", "por supuesto", "eso", "totalmente", "vale", "ok", "dale", "venga")
+        if (isShortAffirmation) {
+            return when {
+                activeHistoryTopic != null ->
+                    "Perfecto, entonces tiramos por ahí con lo de $activeHistoryTopic. ¿Qué es lo que más te llama la atención o qué paso quieres dar primero?"
+                lastAssistantMsg.contains("?") ->
+                    "Genial, cuéntame un poco más de detalle y lo vamos viendo juntos."
+                else ->
+                    "¡Genial! ¿Por dónde quieres que sigamos?"
+            }
+        }
+
+        val isShortNegation = normalizedPunctuation in setOf("no", "tampoco", "que va", "para nada", "todavia no", "aun no", "no se", "ni idea")
+        if (isShortNegation) {
+            return when {
+                normalizedPunctuation in setOf("no se", "ni idea") && activeHistoryTopic != null ->
+                    "No pasa nada por dudar con lo de $activeHistoryTopic. A veces ayuda ir descartando lo que menos te convence; ¿qué opciones estás barajando?"
+                activeHistoryTopic != null ->
+                    "Vale, descartamos eso entonces respecto a $activeHistoryTopic. ¿Qué otra alternativa te encajaría mejor?"
+                else ->
+                    "Vale, sin problema. Si prefieres darle otra vuelta o cambiar de tema, tú mandas."
+            }
+        }
+
+        val isFollowUpOpinionOrDetail = normalizedPunctuation.contains("que opinas") ||
+            normalizedPunctuation.contains("que te parece") ||
+            normalizedPunctuation.contains("que piensas") ||
+            normalizedPunctuation.contains("tu que harias") ||
+            normalizedPunctuation.contains("que me recomiendas") ||
+            normalizedPunctuation.contains("cuentame mas") ||
+            normalizedPunctuation.contains("dime mas") ||
+            normalizedPunctuation == "por que" ||
+            normalizedPunctuation == "y eso" ||
+            normalizedPunctuation == "en serio"
+
+        if (isFollowUpOpinionOrDetail) {
+            val refTopic = currentTopic ?: activeHistoryTopic
+            return if (refTopic != null) {
+                listOf(
+                    "Sobre $refTopic, yo iría a lo más práctico y que te haga sentir más cómodo, sin complicarlo de más. ¿A ti qué es lo que más te tira de todo eso?",
+                    "Si pienso en $refTopic, creo que lo mejor es probar poco a poco y ver cómo te vas sintiendo. ¿Hay algo en concreto de eso que te haga dudar?"
+                ).random()
+            } else {
+                "Me parece un buen punto para darle una vuelta con calma. Cuéntame qué opciones tienes en la cabeza y lo pensamos juntos."
+            }
+        }
+
+        // 2c. Everyday emotions & life situations
+        if (normalizedPunctuation.contains("cansad") ||
+            normalizedPunctuation.contains("agotad") ||
+            normalizedPunctuation.contains("estresad") ||
+            normalizedPunctuation.contains("dia duro") ||
+            normalizedPunctuation.contains("dia largo") ||
+            normalizedPunctuation.contains("mal dia") ||
+            normalizedPunctuation.contains("sueno") ||
+            normalizedPunctuation.contains("triste") ||
+            normalizedPunctuation.contains("agobiad")) {
+            return listOf(
+                withName("Vaya", ", se nota que has tenido bastante carga encima. A veces lo mejor es parar un momento, respirar hondo y darte un respiro. Si te apetece desahogarte o hablar de otra cosa para despejarte, aquí estoy."),
+                withName("Te entiendo perfectamente", ". Los días así pesan mucho. Tómate las cosas con calma en lo que queda de jornada; aquí estoy si quieres charlar un rato.")
+            ).random()
+        }
+
+        if (normalizedPunctuation.contains("contento") ||
+            normalizedPunctuation.contains("feliz") ||
+            normalizedPunctuation.contains("alegre") ||
+            normalizedPunctuation.contains("ilusionado")) {
+            return withName("¡Qué alegría leer eso", "! Me encanta cuando las cosas salen así de bien. ¿Qué ha pasado de bueno?")
+        }
+
+        if (normalizedPunctuation.contains("aburrido") || normalizedPunctuation.contains("aburrida")) {
+            return withName("Bueno", ", podemos darle la vuelta a eso. Si quieres podemos hablar de cine, música, viajes o cualquier idea que se te pase por la cabeza.")
+        }
+
+        // 2d. Choice / preference utterances ("entre X o Y", "creo que...", "prefiero...")
+        val betweenMatch = Regex("entre\\s+([a-záéíóúñ\\s]{2,28}?)\\s+o\\s+([a-záéíóúñ\\s]{2,28})").find(normalizedPunctuation)
+        if (betweenMatch != null) {
+            val optA = betweenMatch.groupValues[1].trim()
+            val optB = betweenMatch.groupValues[2].trim()
+            val contextLink = if (activeHistoryTopic != null) " para lo de $activeHistoryTopic" else ""
+            return "Difícil elección$contextLink entre $optA o $optB. Si te apetece algo seguro y cómodo, tira por $optA; si hoy tienes ganas de cambiar un poco, $optB puede venirte muy bien. ¿Hacia cuál te inclinas más?"
+        }
+
+        // 2e. Everyday conversational domains (food, travel, work, sports, leisure)
+        if (normalizedPunctuation.contains("cenar") || normalizedPunctuation.contains("cena") ||
+            normalizedPunctuation.contains("comer") || normalizedPunctuation.contains("comida") ||
+            normalizedPunctuation.contains("cocinar") || normalizedPunctuation.contains("pasta") ||
+            normalizedPunctuation.contains("pizza") || normalizedPunctuation.contains("cafe")) {
+            val foodWord = currentTopic ?: "la comida"
+            return "Suena muy bien eso de $foodWord. Algo sencillo pero hecho con calma siempre sienta de maravilla. ¿Lo vas a preparar tú o piensas salir por ahí?"
+        }
+
+        if (normalizedPunctuation.contains("viajar") || normalizedPunctuation.contains("viaje") ||
+            normalizedPunctuation.contains("vacaciones") || normalizedPunctuation.contains("escapada") ||
+            normalizedPunctuation.contains("playa") || normalizedPunctuation.contains("montana")) {
+            val travelWord = currentTopic ?: "ese viaje"
+            return "Qué buen plan suena $travelWord. Salir de la rutina siempre recarga pilas. ¿Vas con alguien o estás organizándolo por tu cuenta?"
+        }
+
+        if (normalizedPunctuation.contains("trabajo") || normalizedPunctuation.contains("curro") ||
+            normalizedPunctuation.contains("oficina") || normalizedPunctuation.contains("proyecto") ||
+            normalizedPunctuation.contains("reunion")) {
+            val workWord = currentTopic ?: "el trabajo"
+            return "Ya veo cómo está el tema con $workWord. Cuando se juntan muchas cosas a la vez cuesta desconectar. ¿Qué es lo que más pendiente tienes ahora mismo?"
+        }
+
+        if (normalizedPunctuation.contains("pelicula") || normalizedPunctuation.contains("serie") ||
+            normalizedPunctuation.contains("musica") || normalizedPunctuation.contains("cancion") ||
+            normalizedPunctuation.contains("libro") || normalizedPunctuation.contains("juego")) {
+            val mediaWord = currentTopic ?: "eso"
+            return "Me encanta hablar de $mediaWord. ¿Cuál estás viendo, escuchando o leyendo últimamente que te haya enganchado de verdad?"
+        }
+
+        if (normalizedPunctuation.contains("entrenar") || normalizedPunctuation.contains("gimnasio") ||
+            normalizedPunctuation.contains("correr") || normalizedPunctuation.contains("deporte")) {
+            val sportWord = currentTopic ?: "entrenar"
+            return "Qué bien viene $sportWord para despejar la cabeza y soltar tensión. ¿Sueles ir a tu aire o sigues alguna rutina fija?"
+        }
+
+        // 3. Knowledge lookup for factual or thematic queries
+        val matches = queryKnowledge(prompt)
+        if (matches.isNotEmpty()) {
+            val sb = StringBuilder()
+            if (historyContext.isNotBlank()) {
+                sb.append(historyContext).append("\n\n")
+            }
+            if (matches.size == 1) {
+                sb.append(matches.first())
+            } else {
+                sb.append(matches.joinToString("\n\n"))
+            }
+            return sb.toString().trim()
+        }
+
+        // 4. Open conversational continuity anchored to what the user actually said & prior thread
+        if (historyContext.isNotBlank()) {
+            return historyContext
+        }
+
+        val topicToUse = currentTopic ?: activeHistoryTopic
+        return when {
+            topicToUse != null && activeHistoryTopic != null && currentTopic != null && currentTopic != activeHistoryTopic ->
+                "Tiene sentido conectar $currentTopic con lo que decías antes de $activeHistoryTopic. ¿Cómo piensas organizarlo o qué te apetece hacer primero?"
+            topicToUse != null && trimmedPrompt.endsWith("?") ->
+                "Sobre $topicToUse, ahora mismo sin conexión no tengo datos en directo, pero por lo que me cuentas suena a algo que merece la pena mirar con calma. ¿Qué es lo que más te preocupa o interesa de ese tema?"
+            topicToUse != null ->
+                listOf(
+                    withName("Qué interesante lo de $topicToUse", ". ¿Llevas tiempo dándole vueltas o surgió hoy?"),
+                    "Te sigo con lo de $topicToUse. Cuéntame un poco más cómo va la cosa por ahí.",
+                    withName("Buen tema ese de $topicToUse", ". ¿Y cómo lo ves tú ahora mismo?")
+                ).random()
+            else ->
+                listOf(
+                    withName("Te sigo", ". Cuéntame un poco más sobre eso, ¿qué piensas hacer al respecto?"),
+                    "Entiendo lo que dices. ¿Cómo te sientes con eso ahora mismo?",
+                    withName("Te escucho", ". Si quieres contarme más detalles, aquí estoy contigo.")
+                ).random()
+        }
+    }
+
+    fun lookupWordInDictionary(word: String): SpanishDictionary.DictionaryEntry? {
+        return SpanishDictionary.lookup(word)
+    }
+
+    fun searchDictionary(query: String, limit: Int = 10): List<SpanishDictionary.DictionaryEntry> {
+        return SpanishDictionary.search(query, limit)
     }
 }
 

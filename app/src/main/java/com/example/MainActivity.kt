@@ -11,9 +11,11 @@ import androidx.work.Constraints
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import android.Manifest
 import android.content.pm.PackageManager
@@ -44,6 +46,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -83,11 +87,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.manager.NearbyDevicesManager
 import com.example.manager.PythonBridgeManagerImpl
 import com.example.manager.VisionManagerImpl
 import com.example.manager.VoiceManagerImpl
 import com.example.model.*
+import com.example.ui.NearbyDevicesTabContent
 import com.example.ui.theme.*
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.*
 import kotlin.math.cos
@@ -105,6 +112,16 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+
+        // Watchdog de arranque: verifica fallos previos tras cambios aprobados antes de cargar overrides
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            try {
+                val bootBridge = com.example.evolution.RuntimePatchBridge(applicationContext)
+                bootBridge.ensureDefaultRuntimeFiles()
+                bootBridge.watchdog.onBootAttempt()
+            } catch (_: Exception) {
+            }
+        }
 
         // Arrancar Aether Core Service
         com.example.core.AetherCoreService.arrancar(this)
@@ -291,6 +308,8 @@ fun AetherAppScreen(viewModel: ChatViewModel) {
     val connectionMode by viewModel.connectionMode.collectAsStateWithLifecycle()
     val activeEngine by com.example.manager.LlmRouter.activeEngine.collectAsStateWithLifecycle()
     val activeTab by viewModel.activeTab.collectAsStateWithLifecycle()
+    val inspectedWebContent by viewModel.inspectedWebContent.collectAsStateWithLifecycle()
+    val isInspectingWeb by viewModel.isInspectingWeb.collectAsStateWithLifecycle()
 
     var textInput by remember { mutableStateOf("") }
     var showAttachmentDialog by remember { mutableStateOf(false) }
@@ -299,11 +318,6 @@ fun AetherAppScreen(viewModel: ChatViewModel) {
     val context = LocalContext.current
     LaunchedEffect(Unit) {
         LocalLlmEngine.checkModelState(context)
-        if (LocalLlmEngine.state.value == LocalLlmEngine.State.NOT_DOWNLOADED || LocalLlmEngine.state.value == LocalLlmEngine.State.FAILED) {
-            val constraints = Constraints.Builder().setRequiredNetworkType(NetworkType.UNMETERED).build()
-            val request = OneTimeWorkRequestBuilder<ModelDownloadWorker>().setConstraints(constraints).build()
-            WorkManager.getInstance(context).enqueue(request)
-        }
     }
     val dlProgress by ModelDownloadState.progress.collectAsStateWithLifecycle()
     val dlStatus by ModelDownloadState.status.collectAsStateWithLifecycle()
@@ -342,6 +356,42 @@ fun AetherAppScreen(viewModel: ChatViewModel) {
     val openAppTrigger by viewModel.openAppTrigger.collectAsStateWithLifecycle()
     val calendarEventTrigger by viewModel.calendarEventTrigger.collectAsStateWithLifecycle()
     val systemActionTrigger by viewModel.systemActionTrigger.collectAsStateWithLifecycle()
+    val galleryDeleteRequest by viewModel.galleryDeleteRequest.collectAsStateWithLifecycle()
+
+    val nearbyPermissionsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { _ ->
+        viewModel.refreshNearbyPermissions(context)
+        viewModel.scanNearbyDevices()
+    }
+
+    val galleryDeleteSenderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        viewModel.onGalleryDeleteConfirmationResult(result.resultCode == android.app.Activity.RESULT_OK)
+    }
+
+    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+    val drawerScope = rememberCoroutineScope()
+
+    BackHandler(enabled = drawerState.isOpen || activeTab != AetherTab.CHAT) {
+        if (drawerState.isOpen) {
+            drawerScope.launch { drawerState.close() }
+        } else {
+            viewModel.selectTab(AetherTab.CHAT)
+        }
+    }
+
+    LaunchedEffect(galleryDeleteRequest) {
+        galleryDeleteRequest?.let { (intentSender, _) ->
+            try {
+                galleryDeleteSenderLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
+            } catch (e: Exception) {
+                Toast.makeText(context, "Error al abrir confirmación de borrado: ${e.message}", Toast.LENGTH_SHORT).show()
+                viewModel.onGalleryDeleteConfirmationResult(false)
+            }
+        }
+    }
 
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -355,37 +405,9 @@ fun AetherAppScreen(viewModel: ChatViewModel) {
 
     LaunchedEffect(openAppTrigger) {
         openAppTrigger?.let { appName ->
-            try {
-                val packageManager = context.packageManager
-                var intent = when (appName) {
-                    "instagram" -> packageManager.getLaunchIntentForPackage("com.instagram.android")
-                    "facebook" -> packageManager.getLaunchIntentForPackage("com.facebook.katana")
-                    "tiktok" -> packageManager.getLaunchIntentForPackage("com.zhiliaoapp.musically")
-                    "gmail" -> packageManager.getLaunchIntentForPackage("com.google.android.gm")
-                    "whatsapp" -> packageManager.getLaunchIntentForPackage("com.whatsapp")
-                    "spotify" -> packageManager.getLaunchIntentForPackage("com.spotify.music")
-                    "alarma", "reloj" -> Intent(android.provider.AlarmClock.ACTION_SHOW_ALARMS)
-                    else -> null
-                }
-                
-                if (intent == null) {
-                    val packages = packageManager.getInstalledApplications(android.content.pm.PackageManager.GET_META_DATA)
-                    for (packageInfo in packages) {
-                        val name = packageManager.getApplicationLabel(packageInfo).toString().lowercase()
-                        if (name.contains(appName)) {
-                            intent = packageManager.getLaunchIntentForPackage(packageInfo.packageName)
-                            if (intent != null) break
-                        }
-                    }
-                }
-                
-                if (intent != null) {
-                    context.startActivity(intent)
-                } else {
-                    Toast.makeText(context, "Aplicación '$appName' no encontrada en el sistema.", Toast.LENGTH_SHORT).show()
-                }
-            } catch (e: Exception) {
-                Toast.makeText(context, "No se pudo abrir la aplicación: ${e.message}", Toast.LENGTH_SHORT).show()
+            val result = com.example.manager.DeviceAppManager.launchApp(context, appName)
+            if (!result.success) {
+                Toast.makeText(context, result.message, Toast.LENGTH_SHORT).show()
             }
             viewModel.clearAppOpenTrigger()
         }
@@ -555,359 +577,519 @@ fun AetherAppScreen(viewModel: ChatViewModel) {
         }
     }
 
-    // Keyboard and spacing control
-    Scaffold(
-        contentWindowInsets = androidx.compose.foundation.layout.WindowInsets.safeDrawing,
-        modifier = Modifier
-            .fillMaxSize()
-            .background(BackgroundDark),
-        topBar = {
-            Column(
-                modifier = Modifier
-                    .background(BackgroundDark)
-                    .windowInsetsPadding(WindowInsets.safeDrawing.only(androidx.compose.foundation.layout.WindowInsetsSides.Top))
-                    .border(width = (0.5).dp, color = AccentCyan.copy(alpha = 0.15f))
+    val menuDestinations = remember {
+        listOf(
+            Triple(AetherTab.CHAT, "Chat", "Conversación directa con AETHER" to Icons.Default.AutoAwesome),
+            Triple(AetherTab.MIND, "Mente", "Nodos mundanos e introspección" to Icons.Default.Psychology),
+            Triple(AetherTab.VERITAS, "Veritas", "Base de conocimiento y DLE" to Icons.Default.VerifiedUser),
+            Triple(AetherTab.AGENTS, "Agentes", "Herramientas e intención" to Icons.Default.Terminal),
+            Triple(AetherTab.OPERATIONS, "Registro", "Operaciones y recibos verificados" to Icons.AutoMirrored.Filled.ReceiptLong),
+            Triple(AetherTab.IMPROVEMENTS, "Mejoras", "Aprobación de parches y auditoría" to Icons.Default.Build),
+            Triple(AetherTab.VISION, "Visión", "Cámara y análisis visual" to Icons.Default.Visibility),
+            Triple(AetherTab.DEVICES, "Dispositivos", "Control cercano Wi-Fi y BLE" to Icons.Default.Devices),
+            Triple(AetherTab.SYSTEM, "Sistema", "Modelo local Gemma 3 y ajustes" to Icons.Default.Settings)
+        )
+    }
+    val activeTabLabel = remember(activeTab) {
+        menuDestinations.firstOrNull { it.first == activeTab }?.second ?: "AETHER"
+    }
+
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        gesturesEnabled = !isLiveMode,
+        drawerContent = {
+            ModalDrawerSheet(
+                drawerContainerColor = Color(0xFF0E131D),
+                drawerContentColor = TextPrincipal,
+                drawerShape = RoundedCornerShape(topEnd = 24.dp, bottomEnd = 24.dp),
+                modifier = Modifier.width(300.dp)
             ) {
-                // Main Header Row
-                Row(
+                Column(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                        .fillMaxHeight()
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(androidx.compose.foundation.layout.WindowInsetsSides.Vertical))
+                        .padding(horizontal = 14.dp, vertical = 12.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        AELogoIcon()
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 6.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        AELogoIcon(modifier = Modifier.size(34.dp))
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "AETHER",
                                 style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold,
+                                fontWeight = FontWeight.SemiBold,
                                 color = TextPrincipal,
-                                letterSpacing = 3.sp
+                                letterSpacing = 1.5.sp
                             )
                             Text(
-                                text = "ASISTENTE IA AVANZADO",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontSize = 8.sp,
-                                color = TextPrincipal.copy(alpha = 0.6f),
-                                letterSpacing = 2.sp
+                                text = "Menú de módulos",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextPrincipal.copy(alpha = 0.55f)
                             )
                         }
                     }
 
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        // VERITAS ✓ indicator
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(StatusGreen.copy(alpha = 0.12f))
-                                .border(width = 1.dp, color = StatusGreen.copy(alpha = 0.4f), shape = RoundedCornerShape(4.dp))
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
-                        ) {
-                            Text(
-                                text = "VERITAS ✓",
-                                fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight.Bold,
-                                color = StatusGreen,
-                                fontSize = 9.sp
-                            )
-                        }
+                    HorizontalDivider(
+                        color = AccentCyan.copy(alpha = 0.14f),
+                        modifier = Modifier.padding(vertical = 8.dp)
+                    )
 
-                        Spacer(modifier = Modifier.width(6.dp))
-
-                        // Connection Mode Selector
-                        
-                        if (dlStatus == "DOWNLOADING") {
-                            Text(
-                                text = "DL: ${dlProgress.toInt()}%",
-                                color = StatusGreen,
-                                fontSize = 9.sp,
-                                modifier = Modifier.padding(end = 4.dp)
-                            )
-                        }
-Text(
-                            text = activeEngine,
-                            color = AccentCyan,
-                            fontSize = 9.sp,
-                            modifier = Modifier.padding(end = 4.dp)
-                        )
-                        IconButton(
-                            onClick = {
-                                viewModel.toggleConnectionMode()
-                                Toast.makeText(
-                                    context,
-                                    "Preferencia conmutada a: ${if (connectionMode == ConnectionMode.LOCAL) "ONLINE" else "LOCAL"}",
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            },
-                            modifier = Modifier
-                                .size(32.dp)
-                                .background(AccentCyan.copy(alpha = 0.08f), RoundedCornerShape(6.dp))
-                                .border(0.5.dp, AccentCyan.copy(alpha = 0.3f), RoundedCornerShape(6.dp))
-                        ) {
-                            Icon(
-                                imageVector = if (connectionMode == ConnectionMode.LOCAL) Icons.Default.Smartphone else Icons.Default.Cloud,
-                                contentDescription = "Mode Status",
-                                tint = AccentCyan,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    }
-                }
-
-                // SCI-FI TabRow Navigation
-                ScrollableTabRow(
-                    selectedTabIndex = activeTab.ordinal,
-                    containerColor = Color.Transparent,
-                    contentColor = AccentCyan,
-                    edgePadding = 8.dp,
-                    indicator = { tabPositions ->
-                        TabRowDefaults.SecondaryIndicator(
-                            modifier = Modifier.tabIndicatorOffset(tabPositions[activeTab.ordinal]),
-                            color = AccentCyan,
-                            height = 2.dp
-                        )
-                    },
-                    divider = {}
-                ) {
-                    val tabTitles = listOf("CHAT", "MENTE", "VERITAS", "AGENTES", "VISIÓN", "SISTEMA")
-                    tabTitles.forEachIndexed { index, title ->
-                        Tab(
-                            selected = activeTab.ordinal == index,
-                            onClick = { viewModel.selectTab(AetherTab.values()[index]) },
-                            text = {
-                                Text(
-                                    text = title,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 11.sp,
-                                    letterSpacing = 1.sp
-                                )
-                            },
-                            selectedContentColor = AccentCyan,
-                            unselectedContentColor = TextPrincipal.copy(alpha = 0.5f)
-                        )
-                    }
-                }
-            }
-        },
-        bottomBar = {
-            if (activeTab == AetherTab.CHAT) {
-                // Futuristic bottom bar input area
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(BackgroundDark)
-                        .border(width = (0.5).dp, color = AccentCyan.copy(alpha = 0.15f))
-                        .windowInsetsPadding(WindowInsets.safeDrawing.only(androidx.compose.foundation.layout.WindowInsetsSides.Bottom))
-                        .padding(10.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        TextField(
-                            value = textInput,
-                            onValueChange = { textInput = it },
-                            placeholder = {
-                                Text(
-                                    "Escribe aquí...",
-                                    color = TextPrincipal.copy(alpha = 0.4f),
-                                    fontSize = 14.sp
-                                )
-                            },
-                            keyboardOptions = KeyboardOptions(
-                                imeAction = ImeAction.Send
-                            ),
-                            keyboardActions = KeyboardActions(
-                                onSend = {
-                                    if (textInput.isNotBlank()) {
-                                        viewModel.sendMessage(textInput)
-                                        textInput = ""
-                                        keyboardController?.hide()
-                                    }
-                                }
-                            ),
-                            colors = TextFieldDefaults.colors(
-                                focusedContainerColor = DarkCardBg,
-                                unfocusedContainerColor = DarkCardBg,
-                                disabledContainerColor = DarkCardBg,
-                                focusedTextColor = TextPrincipal,
-                                unfocusedTextColor = TextPrincipal,
-                                cursorColor = AccentCyan,
-                                focusedIndicatorColor = AccentCyan.copy(alpha = 0.5f),
-                                unfocusedIndicatorColor = Color.Transparent
-                            ),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("message_input")
-                        )
-
-                        Spacer(modifier = Modifier.width(6.dp))
-
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            // Live Mode Button 🌐
-                            IconButton(
-                                onClick = { 
-                                    if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                                        viewModel.toggleLiveMode()
-                                    } else {
-                                        permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        menuDestinations.forEach { (tab, title, meta) ->
+                            val (subtitle, icon) = meta
+                            val isSelected = activeTab == tab
+                            NavigationDrawerItem(
+                                selected = isSelected,
+                                onClick = {
+                                    viewModel.selectTab(tab)
+                                    drawerScope.launch { drawerState.close() }
+                                },
+                                icon = {
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = title
+                                    )
+                                },
+                                label = {
+                                    Column {
+                                        Text(
+                                            text = title,
+                                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                            fontSize = 14.sp
+                                        )
+                                        Text(
+                                            text = subtitle,
+                                            fontSize = 11.sp,
+                                            color = TextPrincipal.copy(alpha = 0.55f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     }
                                 },
+                                colors = NavigationDrawerItemDefaults.colors(
+                                    selectedContainerColor = AccentCyan.copy(alpha = 0.14f),
+                                    selectedIconColor = AccentCyan,
+                                    selectedTextColor = TextPrincipal,
+                                    unselectedContainerColor = Color.Transparent,
+                                    unselectedIconColor = TextPrincipal.copy(alpha = 0.7f),
+                                    unselectedTextColor = TextPrincipal.copy(alpha = 0.85f)
+                                ),
+                                shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
-                                    .size(38.dp)
-                                    .background(if (isLiveMode) AccentCyan else DarkCardBg, CircleShape)
-                                    .border(1.dp, AccentCyan.copy(alpha = 0.5f), CircleShape)
-                                    .testTag("live_button")
-                            ) {
+                                    .heightIn(min = 52.dp)
+                                    .testTag("menu_tab_${tab.name.lowercase()}")
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(
+                        color = AccentCyan.copy(alpha = 0.12f),
+                        modifier = Modifier.padding(vertical = 8.dp)
+                    )
+
+                    Surface(
+                        onClick = { viewModel.toggleConnectionMode() },
+                        color = Color(0xFF151C29),
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(0.5.dp, AccentCyan.copy(alpha = 0.25f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 52.dp)
+                            .testTag("drawer_connection_mode_button")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(
-                                    imageVector = Icons.Default.GraphicEq,
-                                    contentDescription = "Live Mode",
-                                    tint = if (isLiveMode) BackgroundDark else AccentCyan,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                            
-                            // File attachment 📎
-                            IconButton(
-                                onClick = { showAttachmentDialog = true },
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .background(DarkCardBg, CircleShape)
-                                    .border(0.5.dp, AccentCyan.copy(alpha = 0.3f), CircleShape)
-                                    .testTag("clip_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.AttachFile,
-                                    contentDescription = "Adjuntar",
+                                    imageVector = if (connectionMode == ConnectionMode.LOCAL) Icons.Default.Smartphone else Icons.Default.Cloud,
+                                    contentDescription = "Motor activo",
                                     tint = AccentCyan,
                                     modifier = Modifier.size(18.dp)
                                 )
-                            }
-
-                            // Stop Speaking Button (only shown when Aether is speaking)
-                            if (isAetherSpeaking) {
-                                IconButton(
-                                    onClick = { viewModel.stopSpeech() },
-                                    modifier = Modifier
-                                        .size(38.dp)
-                                        .background(DarkCardBg, CircleShape)
-                                        .border(1.dp, StatusRed.copy(alpha = 0.5f), CircleShape)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.VolumeOff,
-                                        contentDescription = "Detener voz",
-                                        tint = StatusRed,
-                                        modifier = Modifier.size(18.dp)
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column {
+                                    Text(
+                                        text = if (connectionMode == ConnectionMode.LOCAL) "Modo Local" else "Modo Online",
+                                        color = TextPrincipal,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    Text(
+                                        text = if (activeEngine != "UNKNOWN") activeEngine else connectionMode.name,
+                                        color = AccentCyan.copy(alpha = 0.85f),
+                                        fontSize = 11.sp
                                     )
                                 }
-                                Spacer(modifier = Modifier.width(4.dp))
                             }
-
-                            // Microphone Button (🎤)
-                            val infiniteTransition = rememberInfiniteTransition(label = "voice_pulse")
-                            val pulseScale by infiniteTransition.animateFloat(
-                                initialValue = 1.0f,
-                                targetValue = 1.25f,
-                                animationSpec = infiniteRepeatable(
-                                    animation = tween(650, easing = EaseInOutSine),
-                                    repeatMode = RepeatMode.Reverse
-                                ),
-                                label = "scale"
+                            Text(
+                                text = "Cambiar",
+                                color = AccentCyan,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
                             )
-                            val scale = if (isRecordingVoice) pulseScale else 1.0f
-
-                            IconButton(
-                                onClick = { 
-                                    if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                                        viewModel.toggleVoiceRecording()
-                                    } else {
-                                        permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                    }
-                                },
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .scale(scale)
-                                    .background(
-                                        color = if (isRecordingVoice) StatusRed.copy(alpha = 0.2f) else DarkCardBg,
-                                        shape = CircleShape
-                                    )
-                                    .border(
-                                        width = 1.dp,
-                                        color = if (isRecordingVoice) StatusRed else AccentCyan.copy(alpha = 0.3f),
-                                        shape = CircleShape
-                                    )
-                                    .testTag("mic_button")
-                            ) {
-                                Icon(
-                                    imageVector = if (isRecordingVoice) Icons.Default.Stop else Icons.Default.Mic,
-                                    contentDescription = "Dictar Voz",
-                                    tint = if (isRecordingVoice) StatusRed else AccentCyan,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-
-                            // Send Arrow Button
-                            IconButton(
-                                onClick = {
-                                    if (textInput.isNotBlank()) {
-                                        viewModel.sendMessage(textInput)
-                                        textInput = ""
-                                        keyboardController?.hide()
-                                    }
-                                },
-                                enabled = textInput.isNotBlank(),
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .background(
-                                        if (textInput.isNotBlank()) AccentCyan else DarkCardBg,
-                                        CircleShape
-                                    )
-                                    .testTag("send_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.Send,
-                                    contentDescription = "Enviar",
-                                    tint = if (textInput.isNotBlank()) BackgroundDark else AccentCyan.copy(alpha = 0.3f),
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
                         }
                     }
                 }
             }
         }
-    ) { paddingValues ->
-        BoxWithConstraints(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(paddingValues)
-        ) {
-            val width = constraints.maxWidth
-            val height = constraints.maxHeight
+    ) {
+        Scaffold(
+            contentWindowInsets = androidx.compose.foundation.layout.WindowInsets.safeDrawing,
+            containerColor = Color(0xFF0A0E14),
+            modifier = Modifier.fillMaxSize(),
+            topBar = {
+                Surface(
+                    color = Color(0xFF0A0E14),
+                    tonalElevation = 0.dp
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .windowInsetsPadding(WindowInsets.safeDrawing.only(androidx.compose.foundation.layout.WindowInsetsSides.Top))
+                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            IconButton(
+                                onClick = { drawerScope.launch { drawerState.open() } },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("menu_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Menu,
+                                    contentDescription = "Abrir menú",
+                                    tint = TextPrincipal
+                                )
+                            }
 
-            // Dark radial sci-fi glow background
-            val radialGradient = remember(width, height) {
-                Brush.radialGradient(
-                    colors = listOf(Color(0xFF0C1322), BackgroundDark),
-                    center = Offset(width / 2f, height / 2f),
-                    radius = maxOf(width, height).toFloat() * 0.8f
-                )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            AELogoIcon(modifier = Modifier.size(28.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+
+                            Column {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = if (activeTab == AetherTab.CHAT) "AETHER" else activeTabLabel,
+                                        color = TextPrincipal,
+                                        fontSize = 18.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        letterSpacing = 0.8.sp,
+                                        modifier = Modifier.testTag("topbar_title")
+                                    )
+                                    if (activeTab == AetherTab.CHAT) {
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(AccentCyan.copy(alpha = 0.12f))
+                                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                                        ) {
+                                            Text(
+                                                text = if (connectionMode == ConnectionMode.LOCAL) "Local" else "Online",
+                                                color = AccentCyan,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                        }
+                                    }
+                                }
+                                if (activeTab != AetherTab.CHAT) {
+                                    Text(
+                                        text = "AETHER · Pulsa ← o Menú para volver",
+                                        color = TextPrincipal.copy(alpha = 0.5f),
+                                        fontSize = 10.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (dlStatus == "DOWNLOADING") {
+                                Text(
+                                    text = "${dlProgress.toInt()}%",
+                                    color = StatusGreen,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.padding(end = 6.dp)
+                                )
+                            }
+                            if (activeTab != AetherTab.CHAT) {
+                                TextButton(
+                                    onClick = { viewModel.selectTab(AetherTab.CHAT) },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("back_to_chat_button")
+                                ) {
+                                    Text(
+                                        text = "Chat",
+                                        color = AccentCyan,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(StatusGreen.copy(alpha = 0.10f))
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        text = "VERITAS",
+                                        color = StatusGreen,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = {
+                                    viewModel.toggleConnectionMode()
+                                    Toast.makeText(
+                                        context,
+                                        "Modo cambiado a: ${if (connectionMode == ConnectionMode.LOCAL) "ONLINE" else "LOCAL"}",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("toggle_connection_mode_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (connectionMode == ConnectionMode.LOCAL) Icons.Default.Smartphone else Icons.Default.Cloud,
+                                    contentDescription = "Cambiar modo de conexión",
+                                    tint = AccentCyan,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            bottomBar = {
+                if (activeTab == AetherTab.CHAT) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color(0xFF0A0E14))
+                            .windowInsetsPadding(WindowInsets.safeDrawing.only(androidx.compose.foundation.layout.WindowInsetsSides.Bottom))
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Surface(
+                            color = Color(0xFF141A24),
+                            shape = RoundedCornerShape(26.dp),
+                            border = BorderStroke(1.dp, AccentCyan.copy(alpha = 0.22f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 12.dp, end = 8.dp, top = 4.dp, bottom = 6.dp)
+                            ) {
+                                TextField(
+                                    value = textInput,
+                                    onValueChange = { textInput = it },
+                                    placeholder = {
+                                        Text(
+                                            text = "Pregunta a AETHER...",
+                                            color = TextPrincipal.copy(alpha = 0.45f),
+                                            fontSize = 15.sp
+                                        )
+                                    },
+                                    maxLines = 4,
+                                    keyboardOptions = KeyboardOptions(
+                                        imeAction = ImeAction.Send
+                                    ),
+                                    keyboardActions = KeyboardActions(
+                                        onSend = {
+                                            if (textInput.isNotBlank()) {
+                                                viewModel.sendMessage(textInput)
+                                                textInput = ""
+                                                keyboardController?.hide()
+                                            }
+                                        }
+                                    ),
+                                    colors = TextFieldDefaults.colors(
+                                        focusedContainerColor = Color.Transparent,
+                                        unfocusedContainerColor = Color.Transparent,
+                                        disabledContainerColor = Color.Transparent,
+                                        focusedTextColor = TextPrincipal,
+                                        unfocusedTextColor = TextPrincipal,
+                                        cursorColor = AccentCyan,
+                                        focusedIndicatorColor = Color.Transparent,
+                                        unfocusedIndicatorColor = Color.Transparent
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("message_input")
+                                )
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    IconButton(
+                                        onClick = { showAttachmentDialog = true },
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("clip_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Add,
+                                            contentDescription = "Adjuntar archivo",
+                                            tint = TextPrincipal.copy(alpha = 0.8f),
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        if (isAetherSpeaking) {
+                                            IconButton(
+                                                onClick = { viewModel.stopSpeech() },
+                                                modifier = Modifier
+                                                    .size(48.dp)
+                                                    .testTag("stop_speech_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.AutoMirrored.Filled.VolumeOff,
+                                                    contentDescription = "Detener voz",
+                                                    tint = StatusRed,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                            }
+                                        }
+
+                                        val infiniteTransition = rememberInfiniteTransition(label = "voice_pulse")
+                                        val pulseScale by infiniteTransition.animateFloat(
+                                            initialValue = 1.0f,
+                                            targetValue = 1.18f,
+                                            animationSpec = infiniteRepeatable(
+                                                animation = tween(650, easing = EaseInOutSine),
+                                                repeatMode = RepeatMode.Reverse
+                                            ),
+                                            label = "scale"
+                                        )
+                                        val scale = if (isRecordingVoice) pulseScale else 1.0f
+
+                                        IconButton(
+                                            onClick = {
+                                                if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                                                    viewModel.toggleVoiceRecording()
+                                                } else {
+                                                    permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                                }
+                                            },
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .scale(scale)
+                                                .testTag("mic_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = if (isRecordingVoice) Icons.Default.Stop else Icons.Default.Mic,
+                                                contentDescription = "Dictar voz",
+                                                tint = if (isRecordingVoice) StatusRed else TextPrincipal.copy(alpha = 0.8f),
+                                                modifier = Modifier.size(21.dp)
+                                            )
+                                        }
+
+                                        IconButton(
+                                            onClick = {
+                                                if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                                                    viewModel.toggleLiveMode()
+                                                } else {
+                                                    permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                                }
+                                            },
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .testTag("live_button")
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(34.dp)
+                                                    .clip(CircleShape)
+                                                    .background(
+                                                        if (isLiveMode) AccentCyan
+                                                        else AccentCyan.copy(alpha = 0.12f)
+                                                    ),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.GraphicEq,
+                                                    contentDescription = "Modo Live",
+                                                    tint = if (isLiveMode) BackgroundDark else AccentCyan,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
+
+                                        if (textInput.isNotBlank()) {
+                                            IconButton(
+                                                onClick = {
+                                                    viewModel.sendMessage(textInput)
+                                                    textInput = ""
+                                                    keyboardController?.hide()
+                                                },
+                                                modifier = Modifier
+                                                    .size(48.dp)
+                                                    .testTag("send_button")
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(34.dp)
+                                                        .clip(CircleShape)
+                                                        .background(AccentCyan),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.AutoMirrored.Filled.Send,
+                                                        contentDescription = "Enviar",
+                                                        tint = BackgroundDark,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
-
+        ) { paddingValues ->
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(radialGradient)
+                    .background(Color(0xFF0A0E14))
+                    .padding(paddingValues)
             ) {
-                // Tab Selection router
                 when (activeTab) {
                     AetherTab.CHAT -> ChatTabContent(
                         viewModel = viewModel,
@@ -918,7 +1100,15 @@ Text(
                     AetherTab.MIND -> MindTabContent(viewModel = viewModel)
                     AetherTab.VERITAS -> VeritasTabContent(viewModel = viewModel)
                     AetherTab.AGENTS -> AgentsTabContent(viewModel = viewModel)
+                    AetherTab.OPERATIONS -> OperationsLogTabContent(viewModel = viewModel)
+                    AetherTab.IMPROVEMENTS -> com.example.ui.MejorasTabContent(viewModel = viewModel)
                     AetherTab.VISION -> VisionTabContent(viewModel = viewModel)
+                    AetherTab.DEVICES -> NearbyDevicesTabContent(
+                        viewModel = viewModel,
+                        onRequestNearbyPermissions = {
+                            nearbyPermissionsLauncher.launch(NearbyDevicesManager.requiredPermissions())
+                        }
+                    )
                     AetherTab.SYSTEM -> SystemTabContent(viewModel = viewModel)
                 }
             }
@@ -1026,6 +1216,196 @@ Text(
         )
     }
 
+    // Modal de Inspección Web Completa (Lectura profunda de enlaces)
+    inspectedWebContent?.let { webPage ->
+        AlertDialog(
+            onDismissRequest = { viewModel.closeWebInspection() },
+            containerColor = DarkCardBg,
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier
+                .fillMaxWidth(0.96f)
+                .fillMaxHeight(0.85f)
+                .border(1.dp, AccentCyan.copy(alpha = 0.4f), RoundedCornerShape(16.dp)),
+            title = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Public,
+                            contentDescription = "Web Reader",
+                            tint = AccentCyan,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "INSPECCIÓN WEB: ${webPage.title.take(28)}...",
+                            color = TextPrincipal,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(
+                        onClick = { viewModel.closeWebInspection() },
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Close",
+                            tint = TextPrincipal.copy(alpha = 0.6f)
+                        )
+                    }
+                }
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(vertical = 4.dp)
+                ) {
+                    // Barra de dirección URL con chip de copia / apertura
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(BackgroundDark, RoundedCornerShape(8.dp))
+                            .border(0.5.dp, AccentCyan.copy(alpha = 0.2f), RoundedCornerShape(8.dp))
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = webPage.url,
+                            color = AccentCyan,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "ABRIR EN NAVEGADOR",
+                            color = StatusAmber,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                            modifier = Modifier
+                                .clickable { viewModel.triggerExternalLink(webPage.url) }
+                                .padding(4.dp)
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .background(StatusGreen.copy(alpha = 0.12f), RoundedCornerShape(4.dp))
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = "LENGUAJE: HTML PARSED",
+                                color = StatusGreen,
+                                fontSize = 9.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .background(AccentCyan.copy(alpha = 0.12f), RoundedCornerShape(4.dp))
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = "${webPage.wordCount} PALABRAS EXTRAÍDAS",
+                                color = AccentCyan,
+                                fontSize = 9.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    // Contenedor scrollable con el texto extraído íntegro
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .background(BackgroundDark, RoundedCornerShape(8.dp))
+                            .border(0.5.dp, TextPrincipal.copy(alpha = 0.1f), RoundedCornerShape(8.dp))
+                            .padding(12.dp)
+                    ) {
+                        val scrollState = rememberScrollState()
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(scrollState)
+                        ) {
+                            if (webPage.keyPoints.isNotEmpty()) {
+                                Text(
+                                    text = "⚡ PUNTOS CLAVE SINTETIZADOS:",
+                                    color = StatusAmber,
+                                    fontSize = 11.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                webPage.keyPoints.forEach { point ->
+                                    Text(
+                                        text = "• $point",
+                                        color = TextPrincipal,
+                                        fontSize = 11.sp,
+                                        modifier = Modifier.padding(bottom = 3.dp)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(10.dp))
+                                HorizontalDivider(color = TextPrincipal.copy(alpha = 0.1f))
+                                Spacer(modifier = Modifier.height(10.dp))
+                            }
+
+                            Text(
+                                text = "📄 CONTENIDO INTEGRO EXTRAÍDO:",
+                                color = AccentCyan,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = if (webPage.rawText.isNotBlank()) webPage.rawText else webPage.summary,
+                                color = TextPrincipal.copy(alpha = 0.9f),
+                                fontSize = 12.sp,
+                                lineHeight = 1.45.em
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { viewModel.closeWebInspection() },
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = BackgroundDark),
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Text("ENTENDIDO", fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                }
+            }
+        )
+    }
+
     AnimatedVisibility(
         visible = isLiveMode,
         enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.scaleIn(initialScale = 0.9f),
@@ -1076,6 +1456,78 @@ fun ChatTabContent(
                     fontWeight = FontWeight.Bold,
                     fontSize = 11.sp,
                     letterSpacing = 1.sp
+                )
+            }
+        }
+
+        val isInspectingWeb by viewModel.isInspectingWeb.collectAsStateWithLifecycle()
+        val inspectedWebContent by viewModel.inspectedWebContent.collectAsStateWithLifecycle()
+
+        AnimatedVisibility(visible = isInspectingWeb) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(AccentCyan.copy(alpha = 0.15f))
+                    .border(0.5.dp, AccentCyan.copy(alpha = 0.4f))
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                CircularProgressIndicator(
+                    color = AccentCyan,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(12.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "ACCEDIENDO Y LEYENDO CONTENIDO WEB EN VIVO...",
+                    color = AccentCyan,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 11.sp,
+                    letterSpacing = 1.sp
+                )
+            }
+        }
+
+        // Quick shortcut to open inspected web viewer if available
+        if (inspectedWebContent != null && !isInspectingWeb) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(DarkCardBg)
+                    .border(0.5.dp, AccentCyan.copy(alpha = 0.3f))
+                    .clickable { viewModel.openWebInspection(inspectedWebContent!!) }
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Public,
+                        contentDescription = "Web",
+                        tint = AccentCyan,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "WEB ACTIVA: ${inspectedWebContent!!.title}",
+                        color = TextPrincipal,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Text(
+                    text = "INSPECCIONAR",
+                    color = AccentCyan,
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold
                 )
             }
         }
@@ -1142,6 +1594,25 @@ fun WorldModelGraph(nodes: List<com.example.model.NodeItem>) {
         return
     }
 
+    // Project live conversational nodes + highest-weight core nodes so the 3D sphere visibly reacts in real time
+    val projectedList = remember(nodes) {
+        val activeInDialogue = nodes.filter { it.source != "base" || it.updatedAtMs > 0L }
+            .sortedWith(compareByDescending<com.example.model.NodeItem> { it.updatedAtMs }.thenByDescending { it.weight })
+            .take(18)
+        val remainingSlots = (28 - activeInDialogue.size).coerceAtLeast(10)
+        val core = nodes.filter { n -> activeInDialogue.none { it.name == n.name } }
+            .sortedByDescending { it.weight }
+            .take(remainingSlots)
+        (activeInDialogue + core).sortedWith(
+            compareByDescending<com.example.model.NodeItem> { it.updatedAtMs > 0L }
+                .thenByDescending { it.updatedAtMs }
+                .thenByDescending { it.weight }
+        )
+    }
+    val latestUpdatedMs = remember(projectedList) {
+        projectedList.maxOfOrNull { it.updatedAtMs } ?: 0L
+    }
+
     val infiniteTransition = rememberInfiniteTransition(label = "sphere")
     val rotation by infiniteTransition.animateFloat(
         initialValue = 0f,
@@ -1151,6 +1622,15 @@ fun WorldModelGraph(nodes: List<com.example.model.NodeItem>) {
             repeatMode = RepeatMode.Restart
         ),
         label = "rotation"
+    )
+    val livePulse by infiniteTransition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(900, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "livePulse"
     )
 
     BoxWithConstraints(modifier = Modifier.fillMaxWidth().height(260.dp)) {
@@ -1167,11 +1647,11 @@ fun WorldModelGraph(nodes: List<com.example.model.NodeItem>) {
         val dpCenterY = dpHeight / 2
         val dpRadius = (dpHeight / 2) - 30.dp
 
-        val numNodes = nodes.size
+        val numNodes = projectedList.size
         val phi = Math.PI * (3 - Math.sqrt(5.0))
 
-        val projectedNodes = remember(nodes, rotation) {
-            nodes.mapIndexed { index, _ ->
+        val projectedNodes = remember(projectedList, rotation) {
+            projectedList.mapIndexed { index, _ ->
                 val y = 1f - (index / maxOf(1f, numNodes - 1f)) * 2f
                 val radiusAtY = Math.sqrt(maxOf(0.0, 1.0 - y * y)).toFloat()
                 val theta = phi * index
@@ -1204,12 +1684,19 @@ fun WorldModelGraph(nodes: List<com.example.model.NodeItem>) {
                         
                         val avgZ = (node1.z + node2.z) / 2f
                         val lineAlpha = if (avgZ > 0) 0.10f else 0.35f
+                        val isLiveEdge = projectedList[i].updatedAtMs > 0L || projectedList[nextIdx].updatedAtMs > 0L
+                        val lineColor = when {
+                            projectedList[i].source != "base" || projectedList[nextIdx].source != "base" ->
+                                StatusGreen.copy(alpha = lineAlpha + 0.14f)
+                            isLiveEdge -> StatusAmber.copy(alpha = lineAlpha + 0.10f)
+                            else -> AccentCyan.copy(alpha = lineAlpha)
+                        }
 
                         drawLine(
-                            color = AccentCyan.copy(alpha = lineAlpha),
+                            color = lineColor,
                             start = p1,
                             end = p2,
-                            strokeWidth = 1.dp.toPx()
+                            strokeWidth = if (isLiveEdge) 1.5.dp.toPx() else 1.dp.toPx()
                         )
                     }
                 }
@@ -1219,33 +1706,55 @@ fun WorldModelGraph(nodes: List<com.example.model.NodeItem>) {
         // Nodes
         val sortedNodes = projectedNodes.sortedByDescending { it.z }
         sortedNodes.forEach { projectedNode ->
-            val node = nodes[projectedNode.activeIndex]
+            val node = projectedList[projectedNode.activeIndex]
             val xOffset = dpCenterX + (dpRadius * projectedNode.screenX)
             val yOffset = dpCenterY + (dpRadius * projectedNode.screenY)
             val zScale = projectedNode.scale
+            val isLiveRecent = node.updatedAtMs > 0L && latestUpdatedMs > 0L && (latestUpdatedMs - node.updatedAtMs) <= 30_000L
+            val nodeColor = when {
+                node.source != "base" -> StatusGreen
+                node.updatedAtMs > 0L -> StatusAmber
+                node.type == "entity" -> StatusAmber
+                else -> AccentCyan
+            }
 
             Box(
                 modifier = Modifier
-                    .offset(x = xOffset - 40.dp, y = yOffset - 20.dp)
-                    .width(80.dp)
-                    .height(40.dp),
+                    .offset(x = xOffset - 42.dp, y = yOffset - 22.dp)
+                    .width(84.dp)
+                    .height(44.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier.scale(zScale)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(10.dp + (node.weight * 2).dp)
-                            .clip(CircleShape)
-                            .background(if (node.type == "entity") StatusAmber else AccentCyan)
-                            .border(1.dp, BackgroundDark, CircleShape)
-                    )
+                    Box(contentAlignment = Alignment.Center) {
+                        if (isLiveRecent) {
+                            Box(
+                                modifier = Modifier
+                                    .size(16.dp + (node.weight.coerceAtMost(4.0f) * 2).dp)
+                                    .clip(CircleShape)
+                                    .border(1.5.dp, nodeColor.copy(alpha = livePulse), CircleShape)
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(10.dp + (node.weight.coerceAtMost(4.0f) * 2).dp)
+                                .clip(CircleShape)
+                                .background(nodeColor)
+                                .border(1.dp, BackgroundDark, CircleShape)
+                        )
+                    }
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = node.name,
-                        color = TextPrincipal,
+                        color = when {
+                            node.source != "base" -> StatusGreen
+                            node.updatedAtMs > 0L -> StatusAmber
+                            else -> TextPrincipal
+                        },
+                        fontWeight = if (isLiveRecent) FontWeight.Bold else FontWeight.Normal,
                         fontSize = 9.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -1266,12 +1775,40 @@ fun MindTabContent(viewModel: ChatViewModel) {
     val confidence by viewModel.confidence.collectAsStateWithLifecycle()
     val selfNarrative by viewModel.selfNarrative.collectAsStateWithLifecycle()
     val nodes by viewModel.nodes.collectAsStateWithLifecycle()
-    val beliefs by viewModel.beliefs.collectAsStateWithLifecycle()
     val introspections by viewModel.introspections.collectAsStateWithLifecycle()
+    val reflectionRules by viewModel.reflectionRules.collectAsStateWithLifecycle()
+    val totalExchanges by viewModel.totalExchanges.collectAsStateWithLifecycle()
+    val totalSessions by viewModel.totalSessions.collectAsStateWithLifecycle()
+    val userProfile by viewModel.userProfile.collectAsStateWithLifecycle()
     val isThinking by viewModel.isCustomLookActive.collectAsStateWithLifecycle()
     
-    var showEditNameDialog by remember { mutableStateOf(false) }
-    var editNameValue by remember { mutableStateOf("") }
+    var nodeFilterMode by remember { mutableStateOf("ALL") }
+    var selectedNodeName by remember { mutableStateOf<String?>(null) }
+
+    val learnedNodesCount = remember(nodes) { nodes.count { it.source != "base" } }
+    val activeDialogueCount = remember(nodes) { nodes.count { it.updatedAtMs > 0L } }
+    val latestLiveNode = remember(nodes) { nodes.filter { it.updatedAtMs > 0L }.maxByOrNull { it.updatedAtMs } }
+
+    val filteredNodes = remember(nodes, nodeFilterMode) {
+        when (nodeFilterMode) {
+            "LIVE" -> nodes.filter { it.updatedAtMs > 0L }
+                .sortedWith(compareByDescending<com.example.model.NodeItem> { it.updatedAtMs }.thenByDescending { it.weight })
+            "LEARNED" -> nodes.filter { it.source != "base" }
+                .sortedWith(compareByDescending<com.example.model.NodeItem> { it.updatedAtMs }.thenByDescending { it.weight })
+            "TOP" -> nodes.sortedByDescending { it.weight }.take(24)
+            else -> nodes.sortedWith(
+                compareByDescending<com.example.model.NodeItem> { it.updatedAtMs > 0L }
+                    .thenByDescending { it.updatedAtMs }
+                    .thenByDescending { it.source != "base" }
+                    .thenByDescending { it.weight }
+            )
+        }
+    }
+    val inspectedNode = remember(nodes, selectedNodeName, latestLiveNode) {
+        selectedNodeName?.let { name -> nodes.firstOrNull { it.name == name } }
+            ?: latestLiveNode
+            ?: nodes.firstOrNull { it.source != "base" }
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -1280,7 +1817,7 @@ fun MindTabContent(viewModel: ChatViewModel) {
         verticalArrangement = Arrangement.spacedBy(14.dp),
         contentPadding = PaddingValues(bottom = 24.dp)
     ) {
-        // Futuristic Gauge indicators
+        // Activity Indicators with documented formulas (F8)
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = DarkCardBg),
@@ -1290,7 +1827,7 @@ fun MindTabContent(viewModel: ChatViewModel) {
             ) {
                 Column(modifier = Modifier.padding(14.dp)) {
                     Text(
-                        text = "ESPECTRO EMOCIONAL (aether_mind.py)",
+                        text = "INDICADORES DE ACTIVIDAD (Fórmulas Documentadas)",
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.Bold,
                         color = AccentCyan,
@@ -1302,8 +1839,27 @@ fun MindTabContent(viewModel: ChatViewModel) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         ProgressIndicatorRow("CURIOSIDAD", curiosity, AccentCyan)
                         ProgressIndicatorRow("COMPROMISO (Engagement)", engagement, StatusGreen)
-                        ProgressIndicatorRow("FATIGA COGNITIVA", fatigue, StatusAmber)
+                        ProgressIndicatorRow("FATIGA OPERATIVA", fatigue, StatusAmber)
                         ProgressIndicatorRow("CONFIANZA EPISTÉMICA", confidence, StatusGreen)
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(BackgroundDark, RoundedCornerShape(8.dp))
+                            .padding(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        com.example.manager.SelfModelBuilder.ACTIVITY_INDICATOR_FORMULAS.forEach { formula ->
+                            Text(
+                                text = "• $formula",
+                                color = TextPrincipal.copy(alpha = 0.6f),
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 9.sp,
+                                lineHeight = 1.3.em
+                            )
+                        }
                     }
                 }
             }
@@ -1324,18 +1880,28 @@ fun MindTabContent(viewModel: ChatViewModel) {
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "AUTO-MODELO NARRATIVO",
+                            text = "AUTO-MODELO NARRATIVO (ESTADO REAL)",
                             fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.Bold,
                             color = AccentCyan,
                             fontSize = 11.sp,
-                            letterSpacing = 1.sp
+                            letterSpacing = 1.sp,
+                            modifier = Modifier.weight(1f)
                         )
                         Box(
                             modifier = Modifier
-                                .size(6.dp)
-                                .background(AccentCyan, CircleShape)
-                        )
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(AccentCyan.copy(alpha = 0.12f))
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = "Sesión $totalSessions · $totalExchanges intercambios · Perfil: ${userProfile.name}",
+                                color = AccentCyan,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 9.sp
+                            )
+                        }
                     }
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
@@ -1358,109 +1924,205 @@ fun MindTabContent(viewModel: ChatViewModel) {
                     .border(0.5.dp, AccentCyan.copy(alpha = 0.15f), RoundedCornerShape(12.dp))
             ) {
                 Column(modifier = Modifier.padding(14.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "GRAFO SEMÁNTICO LOCAL (Nodos mundanos)",
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            color = AccentCyan,
+                            fontSize = 11.sp,
+                            letterSpacing = 1.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(
+                                    if (learnedNodesCount > 0) StatusGreen.copy(alpha = 0.15f)
+                                    else AccentCyan.copy(alpha = 0.12f)
+                                )
+                                .padding(horizontal = 6.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = "${nodes.size} NODOS · +$learnedNodesCount NUEVOS",
+                                color = if (learnedNodesCount > 0 || activeDialogueCount > 0) StatusGreen else AccentCyan,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 9.sp
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "GRAFO SEMÁNTICO LOCAL (Nodos mundanos)",
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Bold,
-                        color = AccentCyan,
-                        fontSize = 11.sp,
-                        letterSpacing = 1.sp
+                        text = if (latestLiveNode != null) {
+                            "En vivo: '${latestLiveNode.name}' actualizado en diálogo (peso ${String.format("%.2f", latestLiveNode.weight)}). $activeDialogueCount nodo(s) evolucionados."
+                        } else {
+                            "Verde: adquiridos en diálogo · Ámbar: activados/entidades · Cian: núcleo base."
+                        },
+                        color = if (latestLiveNode != null) StatusGreen.copy(alpha = 0.9f) else TextPrincipal.copy(alpha = 0.55f),
+                        fontSize = 10.sp
                     )
                     Spacer(modifier = Modifier.height(10.dp))
 
                     // Semantic World Graph
                     WorldModelGraph(nodes = nodes)
-                }
-            }
-        }
 
-        // Epistemic belief system
-        item {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = DarkCardBg),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(0.5.dp, AccentCyan.copy(alpha = 0.15f), RoundedCornerShape(12.dp))
-            ) {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    Text(
-                        text = "SISTEMA DE CREENCIAS (axiomas/inferencias)",
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Bold,
-                        color = AccentCyan,
-                        fontSize = 11.sp,
-                        letterSpacing = 1.sp
-                    )
                     Spacer(modifier = Modifier.height(10.dp))
 
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        beliefs.forEach { belief ->
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(BackgroundDark, RoundedCornerShape(6.dp))
-                                    .then(
-                                        if (belief.concept == "usuario_nombre") {
-                                            Modifier.clickable {
-                                                editNameValue = belief.value
-                                                showEditNameDialog = true
-                                            }
-                                        } else Modifier
+                    // Filter chips
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        val filters = listOf(
+                            Triple("ALL", "Todos (${nodes.size})", "nodes_filter_all"),
+                            Triple("LIVE", "En vivo ($activeDialogueCount)", "nodes_filter_live"),
+                            Triple("LEARNED", "Aprendidos ($learnedNodesCount)", "nodes_filter_learned"),
+                            Triple("TOP", "Mayor peso", "nodes_filter_top")
+                        )
+                        items(filters) { (key, label, tag) ->
+                            val selected = nodeFilterMode == key
+                            FilterChip(
+                                selected = selected,
+                                onClick = { nodeFilterMode = key },
+                                label = {
+                                    Text(
+                                        text = label,
+                                        fontSize = 11.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
                                     )
-                                    .padding(10.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = AccentCyan.copy(alpha = 0.2f),
+                                    selectedLabelColor = AccentCyan,
+                                    containerColor = BackgroundDark,
+                                    labelColor = TextPrincipal.copy(alpha = 0.7f)
+                                ),
+                                modifier = Modifier.testTag(tag)
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    if (filteredNodes.isEmpty()) {
+                        Text(
+                            text = "Aún no hay nodos en este filtro. Envía un mensaje en CHAT para ver los nodos mundanos cambiar en tiempo real.",
+                            color = TextPrincipal.copy(alpha = 0.55f),
+                            fontSize = 11.sp,
+                            modifier = Modifier.padding(vertical = 8.dp)
+                        )
+                    } else {
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            items(filteredNodes, key = { it.name }) { node ->
+                                val isLearned = node.source != "base"
+                                val isLiveTouched = node.updatedAtMs > 0L
+                                val isSelected = inspectedNode?.name == node.name
+                                val badgeColor = when {
+                                    isLearned -> StatusGreen
+                                    isLiveTouched || node.type == "entity" -> StatusAmber
+                                    else -> AccentCyan
+                                }
+                                Surface(
+                                    onClick = {
+                                        selectedNodeName = if (selectedNodeName == node.name) null else node.name
+                                    },
+                                    color = if (isSelected) badgeColor.copy(alpha = 0.18f) else BackgroundDark,
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isSelected) badgeColor else badgeColor.copy(alpha = 0.35f)
+                                    ),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("world_node_${node.name.lowercase().replace(" ", "_")}")
                                 ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(
-                                            text = belief.concept,
-                                            color = AccentCyan,
-                                            fontFamily = FontFamily.Monospace,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 11.sp
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(7.dp)
+                                                .background(badgeColor, CircleShape)
                                         )
-                                        if (belief.concept == "usuario_nombre") {
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Icon(
-                                                imageVector = Icons.Default.Edit,
-                                                contentDescription = "Editar nombre",
-                                                tint = AccentCyan,
-                                                modifier = Modifier.size(12.dp)
+                                        Column {
+                                            Text(
+                                                text = node.name,
+                                                color = when {
+                                                    isLearned -> StatusGreen
+                                                    isLiveTouched -> StatusAmber
+                                                    else -> TextPrincipal
+                                                },
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1
+                                            )
+                                            Text(
+                                                text = "${if (isLiveTouched && !isLearned) "en vivo" else node.source} · peso ${String.format("%.1f", node.weight)}",
+                                                color = TextPrincipal.copy(alpha = 0.55f),
+                                                fontSize = 9.sp,
+                                                fontFamily = FontFamily.Monospace
                                             )
                                         }
                                     }
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(3.dp))
-                                            .background(
-                                                if (belief.source == "axioma" || belief.source == "valor") StatusGreen.copy(alpha = 0.1f)
-                                                else AccentCyan.copy(alpha = 0.1f)
-                                            )
-                                            .padding(horizontal = 4.dp, vertical = 2.dp)
-                                    ) {
-                                        Text(
-                                            text = belief.source.uppercase(),
-                                            color = if (belief.source == "axioma" || belief.source == "valor") StatusGreen else AccentCyan,
-                                            fontSize = 8.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
                                 }
-                                Spacer(modifier = Modifier.height(4.dp))
+                            }
+                        }
+                    }
+
+                    if (inspectedNode != null) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(BackgroundDark, RoundedCornerShape(8.dp))
+                                .border(0.5.dp, AccentCyan.copy(alpha = 0.25f), RoundedCornerShape(8.dp))
+                                .padding(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 Text(
-                                    text = belief.value,
-                                    color = TextPrincipal.copy(alpha = 0.8f),
-                                    fontSize = 12.sp
+                                    text = inspectedNode.name,
+                                    color = when {
+                                        inspectedNode.source != "base" -> StatusGreen
+                                        inspectedNode.updatedAtMs > 0L -> StatusAmber
+                                        else -> AccentCyan
+                                    },
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.sp
                                 )
+                                Text(
+                                    text = if (selectedNodeName == null && inspectedNode.updatedAtMs > 0L) {
+                                        "EN VIVO · ${inspectedNode.source.uppercase()}"
+                                    } else {
+                                        "${inspectedNode.type.uppercase()} · ${inspectedNode.source.uppercase()}"
+                                    },
+                                    color = StatusAmber,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 9.sp
+                                )
+                            }
+                            if (inspectedNode.summary.isNotBlank()) {
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
-                                    text = "Confiabilidad geométrica: ${String.format("%.0f%%", belief.confidence * 100)}",
-                                    color = TextPrincipal.copy(alpha = 0.4f),
-                                    fontSize = 10.sp,
-                                    fontFamily = FontFamily.Monospace
+                                    text = inspectedNode.summary,
+                                    color = TextPrincipal.copy(alpha = 0.85f),
+                                    fontSize = 11.sp,
+                                    lineHeight = 1.4.em
                                 )
                             }
                         }
@@ -1478,19 +2140,33 @@ fun MindTabContent(viewModel: ChatViewModel) {
                     .border(0.5.dp, AccentCyan.copy(alpha = 0.15f), RoundedCornerShape(12.dp))
             ) {
                 Column(modifier = Modifier.padding(14.dp)) {
-                    Text(
-                        text = "MOTOR DE INTROSPECCIÓN (Auto-reflexiones)",
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Bold,
-                        color = AccentCyan,
-                        fontSize = 11.sp,
-                        letterSpacing = 1.sp
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "MOTOR DE INTROSPECCIÓN (Auto-reflexiones)",
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            color = AccentCyan,
+                            fontSize = 11.sp,
+                            letterSpacing = 1.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "${introspections.size} ACTIVAS",
+                            color = StatusAmber,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 9.sp
+                        )
+                    }
                     Spacer(modifier = Modifier.height(8.dp))
 
                     Text(
-                        text = "Aether formula pensamientos asíncronos para actualizar su teoría interna relacional.",
-                        color = TextPrincipal.copy(alpha = 0.5f),
+                        text = "Aether actualiza estas reflexiones en tiempo real integrando conversaciones, búsquedas y nuevos nodos adquiridos.",
+                        color = TextPrincipal.copy(alpha = 0.6f),
                         fontSize = 11.sp
                     )
 
@@ -1506,8 +2182,11 @@ fun MindTabContent(viewModel: ChatViewModel) {
                             enabled = !isThinking,
                             colors = ButtonDefaults.buttonColors(containerColor = AccentCyan.copy(alpha = 0.12f), contentColor = AccentCyan),
                             shape = RoundedCornerShape(6.dp),
-                            modifier = Modifier.weight(1f),
-                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("introspection_existential_button"),
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)
                         ) {
                             Text("FILOSÓFICO", fontSize = 10.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
                         }
@@ -1516,8 +2195,11 @@ fun MindTabContent(viewModel: ChatViewModel) {
                             enabled = !isThinking,
                             colors = ButtonDefaults.buttonColors(containerColor = StatusGreen.copy(alpha = 0.12f), contentColor = StatusGreen),
                             shape = RoundedCornerShape(6.dp),
-                            modifier = Modifier.weight(1f),
-                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("introspection_self_check_button"),
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)
                         ) {
                             Text("AUTODIAG", fontSize = 10.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
                         }
@@ -1526,8 +2208,11 @@ fun MindTabContent(viewModel: ChatViewModel) {
                             enabled = !isThinking,
                             colors = ButtonDefaults.buttonColors(containerColor = StatusAmber.copy(alpha = 0.12f), contentColor = StatusAmber),
                             shape = RoundedCornerShape(6.dp),
-                            modifier = Modifier.weight(1f),
-                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("introspection_world_model_button"),
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)
                         ) {
                             Text("MODELOMUNDO", fontSize = 10.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
                         }
@@ -1555,28 +2240,148 @@ fun MindTabContent(viewModel: ChatViewModel) {
                                 ) {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Text(
-                                            text = "[REFLEXIÓN: ${thought.type.uppercase()}]",
-                                            color = StatusAmber,
-                                            fontFamily = FontFamily.Monospace,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 9.sp
-                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Text(
+                                                text = "[${thought.type.uppercase()}]",
+                                                color = StatusAmber,
+                                                fontFamily = FontFamily.Monospace,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 9.sp
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(3.dp))
+                                                    .background(AccentCyan.copy(alpha = 0.12f))
+                                                    .padding(horizontal = 4.dp, vertical = 1.dp)
+                                            ) {
+                                                Text(
+                                                    text = thought.source.uppercase(),
+                                                    color = AccentCyan,
+                                                    fontFamily = FontFamily.Monospace,
+                                                    fontSize = 8.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        }
                                         Text(
                                             text = thought.timestamp,
-                                            color = TextPrincipal.copy(alpha = 0.35f),
+                                            color = TextPrincipal.copy(alpha = 0.45f),
                                             fontFamily = FontFamily.Monospace,
                                             fontSize = 9.sp
                                         )
                                     }
-                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Spacer(modifier = Modifier.height(6.dp))
                                     Text(
                                         text = thought.content,
                                         color = TextPrincipal,
                                         fontSize = 12.sp,
                                         lineHeight = 1.5.em
+                                    )
+                                    if (thought.relatedConcepts.isNotEmpty()) {
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        LazyRow(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            items(thought.relatedConcepts.take(4)) { concept ->
+                                                Box(
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(4.dp))
+                                                        .background(StatusGreen.copy(alpha = 0.12f))
+                                                        .border(0.5.dp, StatusGreen.copy(alpha = 0.35f), RoundedCornerShape(4.dp))
+                                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                                ) {
+                                                    Text(
+                                                        text = concept,
+                                                        color = StatusGreen,
+                                                        fontFamily = FontFamily.Monospace,
+                                                        fontSize = 9.sp
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Structured Reflection Rules persisted in Room (F3)
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = DarkCardBg),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(0.5.dp, AccentCyan.copy(alpha = 0.15f), RoundedCornerShape(12.dp))
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Text(
+                        text = "REGLAS DE AUTORREFLEXIÓN ACTIVAS (${reflectionRules.size})",
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        color = AccentCyan,
+                        fontSize = 11.sp,
+                        letterSpacing = 1.sp
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    if (reflectionRules.isEmpty()) {
+                        Text(
+                            text = "Todavía no hay reglas derivadas de autorreflexión.",
+                            color = TextPrincipal.copy(alpha = 0.55f),
+                            fontSize = 11.sp
+                        )
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            reflectionRules.forEach { rule ->
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(BackgroundDark, RoundedCornerShape(8.dp))
+                                        .border(0.5.dp, StatusGreen.copy(alpha = 0.25f), RoundedCornerShape(8.dp))
+                                        .padding(10.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "[${rule.conditionType}] -> ${rule.actionType}",
+                                            color = StatusAmber,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 10.sp
+                                        )
+                                        Text(
+                                            text = "Veces aplicada: ${rule.timesApplied}",
+                                            color = StatusGreen,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 10.sp
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = rule.actionDirective,
+                                        color = TextPrincipal.copy(alpha = 0.9f),
+                                        fontSize = 11.sp,
+                                        lineHeight = 1.4.em
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = "Origen: ${rule.origin}",
+                                        color = TextPrincipal.copy(alpha = 0.5f),
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 9.sp
                                     )
                                 }
                             }
@@ -1585,55 +2390,6 @@ fun MindTabContent(viewModel: ChatViewModel) {
                 }
             }
         }
-    }
-    
-    if (showEditNameDialog) {
-        AlertDialog(
-            onDismissRequest = { showEditNameDialog = false },
-            containerColor = DarkCardBg,
-            shape = RoundedCornerShape(16.dp),
-            modifier = Modifier.border(1.dp, AccentCyan.copy(alpha = 0.3f), RoundedCornerShape(16.dp)),
-            title = {
-                Text(
-                    text = "EDITAR NOMBRE DE USUARIO",
-                    color = TextPrincipal,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.Monospace
-                )
-            },
-            text = {
-                androidx.compose.material3.OutlinedTextField(
-                    value = editNameValue,
-                    onValueChange = { editNameValue = it },
-                    textStyle = androidx.compose.ui.text.TextStyle(color = TextPrincipal, fontFamily = FontFamily.Monospace),
-                    colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = AccentCyan,
-                        unfocusedBorderColor = AccentCyan.copy(alpha = 0.3f),
-                        cursorColor = AccentCyan
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = { 
-                        viewModel.updateUserName(editNameValue)
-                        showEditNameDialog = false 
-                    }
-                ) {
-                    Text("GUARDAR", color = AccentCyan, fontFamily = FontFamily.Monospace)
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { showEditNameDialog = false }
-                ) {
-                    Text("CANCELAR", color = StatusRed, fontFamily = FontFamily.Monospace)
-                }
-            }
-        )
     }
 }
 
@@ -1754,7 +2510,7 @@ fun VeritasTabContent(viewModel: ChatViewModel) {
             ) {
                 Column(modifier = Modifier.padding(14.dp)) {
                     Text(
-                        text = "INTERROGAR BASE DE CONOCIMIENTO (ConStan / Física)",
+                        text = "INTERROGAR BASE DE CONOCIMIENTO (ConStan / DLE RAE / Apps)",
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.Bold,
                         color = AccentCyan,
@@ -1763,7 +2519,7 @@ fun VeritasTabContent(viewModel: ChatViewModel) {
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = "Accede directamente a bases verificadas físicamente, tales como métricas regulares de Hayward, curvaturas regulares o límites de Bekenstein.",
+                        text = "Accede directamente a bases verificadas: Diccionario de la Lengua Española (DLE / RAE), física teórica (ConStan / Hayward), IA 2026 y aplicaciones locales.",
                         color = TextPrincipal.copy(alpha = 0.5f),
                         fontSize = 11.sp
                     )
@@ -1777,7 +2533,7 @@ fun VeritasTabContent(viewModel: ChatViewModel) {
                         TextField(
                             value = searchQuery,
                             onValueChange = { searchQuery = it },
-                            placeholder = { Text("Escribe Planck, Hayward, métrica...", fontSize = 12.sp, color = TextPrincipal.copy(alpha = 0.4f)) },
+                            placeholder = { Text("Escribe Planck, ataraxia, serendipia...", fontSize = 12.sp, color = TextPrincipal.copy(alpha = 0.4f)) },
                             colors = TextFieldDefaults.colors(
                                 focusedContainerColor = BackgroundDark,
                                 unfocusedContainerColor = BackgroundDark,
@@ -1807,6 +2563,35 @@ fun VeritasTabContent(viewModel: ChatViewModel) {
                         }
                     }
 
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    // Quick suggestion pills
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        val sampleQueries = listOf("https://es.wikipedia.org/wiki/Ciencia", "ataraxia", "serendipia", "inmarcesible", "oxímoron", "resiliencia", "acentuación", "Planck", "Hayward", "de Sitter")
+                        items(sampleQueries) { sample ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = BackgroundDark,
+                                border = BorderStroke(0.5.dp, AccentCyan.copy(alpha = 0.35f)),
+                                modifier = Modifier.clickable {
+                                    searchQuery = sample
+                                    viewModel.queryVeritasKb(sample)
+                                }
+                            ) {
+                                Text(
+                                    text = sample,
+                                    fontSize = 10.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = AccentCyan,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+
                     Spacer(modifier = Modifier.height(10.dp))
 
                     kbQueryResult?.let { result ->
@@ -1830,6 +2615,133 @@ fun VeritasTabContent(viewModel: ChatViewModel) {
             }
         }
 
+        // Dedicated Diccionario de la Lengua Española (DLE / RAE) Card
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = DarkCardBg),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(0.5.dp, StatusAmber.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Book,
+                            contentDescription = "DLE RAE",
+                            tint = StatusAmber,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "DICCIONARIO DE LA LENGUA ESPAÑOLA (DLE / RAE)",
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            color = StatusAmber,
+                            fontSize = 11.sp,
+                            letterSpacing = 1.sp
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Base léxica oficial integrada en la memoria local: ${SpanishDictionary.getWordCount()} vocablos con etimología, acepciones, sinónimos y compendio normativo de la RAE.",
+                        color = TextPrincipal.copy(alpha = 0.6f),
+                        fontSize = 11.sp
+                    )
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Text(
+                        text = "COMPENDIO GRAMATICAL Y ORTOGRÁFICO:",
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 9.sp,
+                        color = TextPrincipal.copy(alpha = 0.45f)
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                searchQuery = "acentuación"
+                                viewModel.queryVeritasKb("acentuación")
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(8.dp),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                            border = BorderStroke(0.5.dp, StatusAmber.copy(alpha = 0.4f))
+                        ) {
+                            Text("Acentuación", fontSize = 10.sp, color = StatusAmber, fontFamily = FontFamily.Monospace)
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                searchQuery = "puntuación"
+                                viewModel.queryVeritasKb("puntuación")
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(8.dp),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                            border = BorderStroke(0.5.dp, StatusAmber.copy(alpha = 0.4f))
+                        ) {
+                            Text("Puntuación", fontSize = 10.sp, color = StatusAmber, fontFamily = FontFamily.Monospace)
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                searchQuery = "figuras retóricas"
+                                viewModel.queryVeritasKb("figuras retóricas")
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(8.dp),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                            border = BorderStroke(0.5.dp, StatusAmber.copy(alpha = 0.4f))
+                        ) {
+                            Text("Figuras", fontSize = 10.sp, color = StatusAmber, fontFamily = FontFamily.Monospace)
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                searchQuery = "locuciones latinas"
+                                viewModel.queryVeritasKb("locuciones latinas")
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(8.dp),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                            border = BorderStroke(0.5.dp, StatusAmber.copy(alpha = 0.4f))
+                        ) {
+                            Text("Loc. Latinas", fontSize = 10.sp, color = StatusAmber, fontFamily = FontFamily.Monospace)
+                        }
+
+                        Button(
+                            onClick = {
+                                val randomWord = SpanishDictionary.getRandomWord()?.word ?: "ataraxia"
+                                searchQuery = randomWord
+                                viewModel.queryVeritasKb(randomWord)
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(8.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = StatusAmber, contentColor = BackgroundDark),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
+                        ) {
+                            Text("🎲 Palabra al Azar", fontSize = 10.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                        }
+                    }
+                }
+            }
+        }
+
         // Veritas Controlled Automejora loop terminal simulation
         item {
             Card(
@@ -1845,7 +2757,7 @@ fun VeritasTabContent(viewModel: ChatViewModel) {
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "AUTOMEJORA GEOMÉTRICA CONTROLADA",
+                            text = "VERIFICADOR Y PRE-VALIDACIÓN CONTROLADA",
                             fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.Bold,
                             color = AccentCyan,
@@ -1863,7 +2775,7 @@ fun VeritasTabContent(viewModel: ChatViewModel) {
                     Spacer(modifier = Modifier.height(8.dp))
 
                     Text(
-                        text = "Veritas calibra algoritmos evolutivos propuestos por el LLM en un sandbox blindado para optimizar rendimiento de hilos locales.",
+                        text = "Verifica el núcleo inmutable y genera o pre-valida propuestas en cola. Ningún cambio se aplica sin tu aprobación explícita en 'Mejoras'.",
                         color = TextPrincipal.copy(alpha = 0.5f),
                         fontSize = 11.sp
                     )
@@ -1881,10 +2793,10 @@ fun VeritasTabContent(viewModel: ChatViewModel) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 CircularProgressIndicator(color = BackgroundDark, strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("COMPILANDO SANDBOX VERITAS...", fontSize = 11.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                                Text("VERIFICANDO NÚCLEO Y PROPUESTAS...", fontSize = 11.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
                             }
                         } else {
-                            Text("OPTIMIZAR CÓDIGO LOCAL (Benchmark verification)", fontSize = 11.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                            Text("VERIFICAR NÚCLEO Y ESCANEAR MEJORAS", fontSize = 11.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
                         }
                     }
 
@@ -1953,6 +2865,29 @@ fun AgentsTabContent(viewModel: ChatViewModel) {
                         color = TextPrincipal.copy(alpha = 0.7f),
                         fontSize = 11.sp
                     )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedButton(
+                        onClick = { viewModel.selectTab(AetherTab.OPERATIONS) },
+                        border = BorderStroke(1.dp, AccentCyan.copy(alpha = 0.45f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = AccentCyan),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("agents_open_operations_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.ReceiptLong,
+                            contentDescription = "Abrir registro de operaciones",
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "VER REGISTRO DE OPERACIONES VERIFICADAS",
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 10.sp
+                        )
+                    }
                 }
             }
         }
@@ -1970,13 +2905,23 @@ fun AgentsTabContent(viewModel: ChatViewModel) {
                 )
 
                 val queries = listOf(
+                    "Busca dispositivos cercanos por Wi-Fi y Bluetooth",
+                    "Imprime un resumen de estado con Aether",
+                    "Muestra la galería ordenada por carpetas",
+                    "Ordena la galería por tamaño",
+                    "Describe las fotos de la galería",
+                    "Lee el enlace https://es.wikipedia.org/wiki/Inteligencia_artificial",
+                    "Busca en la web últimas noticias científicas 2026",
                     "1-Calculadora",
                     "2-Reloj y fecha",
                     "3-Física",
                     "4-Galería",
+                    "4b-Dispositivos",
                     "5-Google Maps",
                     "6-Abrir App",
-                    "7-JARVIS System"
+                    "7-JARVIS System",
+                    "Actualiza todas las bases de datos",
+                    "Lista las aplicaciones"
                 )
 
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -2085,6 +3030,129 @@ fun AgentsTabContent(viewModel: ChatViewModel) {
                             fontFamily = FontFamily.Monospace,
                             fontSize = 11.sp,
                             lineHeight = 1.5.em
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun OperationsLogTabContent(viewModel: ChatViewModel) {
+    val actionReceipts by viewModel.actionReceipts.collectAsStateWithLifecycle()
+    val userProfile by viewModel.userProfile.collectAsStateWithLifecycle()
+    val totalExchanges by viewModel.totalExchanges.collectAsStateWithLifecycle()
+    val totalSessions by viewModel.totalSessions.collectAsStateWithLifecycle()
+    val dateFormatter = remember { SimpleDateFormat("dd/MM HH:mm:ss", Locale.getDefault()) }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = PaddingValues(bottom = 24.dp)
+    ) {
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = DarkCardBg),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(0.5.dp, AccentCyan.copy(alpha = 0.18f), RoundedCornerShape(12.dp))
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Text(
+                        text = "REGISTRO DE OPERACIONES VERIFICADAS (ActionReceipts)",
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        color = AccentCyan,
+                        fontSize = 11.sp,
+                        letterSpacing = 1.sp
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Perfil activo: ${userProfile.name} (${userProfile.language.uppercase()}) · Fuente: ${userProfile.explicitSource}",
+                        color = TextPrincipal.copy(alpha = 0.85f),
+                        fontSize = 12.sp
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Contadores Room -> Sesiones: $totalSessions · Intercambios: $totalExchanges · Recibos: ${actionReceipts.size}",
+                        color = StatusGreen,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 10.sp
+                    )
+                }
+            }
+        }
+
+        if (actionReceipts.isEmpty()) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = DarkCardBg),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Sin operaciones registradas todavía. Las acciones reales de memoria, perfil, agentes o bloqueos de VeritasGate aparecerán aquí con su hora, tipo y resultado.",
+                        color = TextPrincipal.copy(alpha = 0.65f),
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(14.dp)
+                    )
+                }
+            }
+        } else {
+            items(actionReceipts, key = { "${it.id}_${it.receiptCode}" }) { receipt ->
+                val statusColor = if (receipt.ok) StatusGreen else StatusRed
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = DarkCardBg),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(0.5.dp, statusColor.copy(alpha = 0.3f), RoundedCornerShape(10.dp))
+                        .testTag("operation_receipt_${receipt.receiptCode}")
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "${receipt.actionType.uppercase()} · ${receipt.receiptCode}",
+                                color = AccentCyan,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 10.sp,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(statusColor.copy(alpha = 0.16f))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = if (receipt.ok) "OK (${receipt.rowsAffected} fila/s)" else "BLOQUEADO/0 FILAS",
+                                    color = statusColor,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 9.sp
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Hora: ${dateFormatter.format(Date(receipt.timestampMs))} · Objetivo: ${receipt.target.ifBlank { "(ninguno)" }}",
+                            color = TextPrincipal.copy(alpha = 0.6f),
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 10.sp
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = receipt.detail,
+                            color = TextPrincipal.copy(alpha = 0.9f),
+                            fontSize = 11.5.sp,
+                            lineHeight = 1.4.em
                         )
                     }
                 }
@@ -2503,11 +3571,17 @@ fun ProgressIndicatorRow(
 
 @Composable
 fun SystemTabContent(viewModel: ChatViewModel) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     val isLocalModelAvailable by viewModel.isLocalModelAvailable.collectAsStateWithLifecycle()
     val isImporting by viewModel.isImportingModel.collectAsStateWithLifecycle()
     val progress by viewModel.importProgress.collectAsStateWithLifecycle()
     val error by viewModel.importError.collectAsStateWithLifecycle()
 
+    val dlProgress by com.example.manager.ModelDownloadState.progress.collectAsStateWithLifecycle()
+    val dlStatus by com.example.manager.ModelDownloadState.status.collectAsStateWithLifecycle()
+    val dlDownloadedBytes by com.example.manager.ModelDownloadState.downloadedBytes.collectAsStateWithLifecycle()
+    val dlTotalBytes by com.example.manager.ModelDownloadState.totalBytes.collectAsStateWithLifecycle()
+    val dlError by com.example.manager.ModelDownloadState.errorMessage.collectAsStateWithLifecycle()
 
     val filePickerLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         contract = androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
@@ -2528,7 +3602,7 @@ fun SystemTabContent(viewModel: ChatViewModel) {
             AlertDialog(
                 onDismissRequest = { showDeleteConfirmation = false },
                 title = { Text("¿Eliminar Modelo Local?") },
-                text = { Text("¿Estás seguro de que deseas eliminar el modelo descargado? Ocupa unos 550MB.") },
+                text = { Text("¿Estás seguro de que deseas eliminar el modelo descargado? Ocupa unos 529MB.") },
                 confirmButton = {
                     TextButton(onClick = {
                         viewModel.deleteLocalModel()
@@ -2552,33 +3626,40 @@ fun SystemTabContent(viewModel: ChatViewModel) {
             imageVector = Icons.Default.Settings,
             contentDescription = "System",
             tint = AccentCyan,
-            modifier = Modifier.size(64.dp)
+            modifier = Modifier.size(56.dp)
         )
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(12.dp))
         Text(
             text = "SISTEMA AETHER",
             style = MaterialTheme.typography.titleLarge,
             color = AccentCyan,
             fontFamily = FontFamily.Monospace
         )
-        Spacer(modifier = Modifier.height(32.dp))
+        Spacer(modifier = Modifier.height(20.dp))
 
         Card(
             modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = BackgroundDark.copy(alpha = 0.5f)),
-            border = BorderStroke(1.dp, AccentCyan.copy(alpha = 0.3f))
+            colors = CardDefaults.cardColors(containerColor = BackgroundDark.copy(alpha = 0.6f)),
+            border = BorderStroke(1.dp, AccentCyan.copy(alpha = 0.35f))
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Text(
-                    text = "Modelo Local (Gemma 3 1B)",
+                    text = "Motor Cognitivo Local: Gemma 3 1B",
                     style = MaterialTheme.typography.titleMedium,
                     color = Color.White,
+                    fontWeight = FontWeight.Bold,
                     fontFamily = FontFamily.Monospace
                 )
-                Spacer(modifier = Modifier.height(8.dp))
-                
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Gemma 3 1B IT (Quant INT4, multi-prefill). Inferencia de lenguaje en el chip local mediante MediaPipe/LiteRT.",
+                    color = Color.Gray,
+                    fontSize = 12.sp
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+
                 if (isImporting) {
-                    Text("Importando modelo...", color = Color.Gray, fontSize = 14.sp)
+                    Text("Importando archivo al almacenamiento interno...", color = AccentCyan, fontSize = 13.sp)
                     Spacer(modifier = Modifier.height(8.dp))
                     LinearProgressIndicator(
                         progress = { progress },
@@ -2586,30 +3667,104 @@ fun SystemTabContent(viewModel: ChatViewModel) {
                         color = AccentCyan,
                         trackColor = Color.DarkGray
                     )
+                    Spacer(modifier = Modifier.height(4.dp))
                     Text("${(progress * 100).toInt()}%", color = AccentCyan, fontSize = 12.sp, modifier = Modifier.align(Alignment.End))
                 } else if (isLocalModelAvailable) {
-                    Text("Estado: Instalado y listo.", color = Color.Green, fontSize = 14.sp)
-                    val file = java.io.File(androidx.compose.ui.platform.LocalContext.current.filesDir, "models/Gemma3-1B-IT_multi-prefill-seq_q4_ekv2048.task")
-                    Text("Tamaño: ${file.length() / (1024 * 1024)} MB", color = Color.Gray, fontSize = 12.sp)
-                    Spacer(modifier = Modifier.height(16.dp))
+                    val modelFile = com.example.manager.LocalLlmEngine.getModelFile(context)
+                    val sizeMb = if (modelFile.exists()) modelFile.length() / (1024 * 1024) else 529
+                    Text("ESTADO: INSTALADO Y LISTO (100% OFFLINE)", color = StatusGreen, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Text("Espacio ocupado: $sizeMb MB en memoria interna.", color = Color.LightGray, fontSize = 12.sp)
+                    Spacer(modifier = Modifier.height(14.dp))
                     Button(
                         onClick = { showDeleteConfirmation = true },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color.Red.copy(alpha = 0.7f))
+                        colors = ButtonDefaults.buttonColors(containerColor = Color.Red.copy(alpha = 0.75f)),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Eliminar Modelo")
+                        Text("Eliminar Modelo de Memoria")
+                    }
+                } else if (dlStatus == "DOWNLOADING" || dlStatus == "VERIFYING") {
+                    val statusLabel = if (dlStatus == "VERIFYING") "Verificando integridad del archivo..." else "Descargando Gemma 3 (1B IT)..."
+                    Text(statusLabel, color = AccentCyan, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Spacer(modifier = Modifier.height(8.dp))
+                    LinearProgressIndicator(
+                        progress = { (dlProgress / 100f).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth(),
+                        color = AccentCyan,
+                        trackColor = Color.DarkGray
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "${dlDownloadedBytes / (1024 * 1024)} MB / ${dlTotalBytes / (1024 * 1024)} MB",
+                            color = Color.LightGray,
+                            fontSize = 12.sp
+                        )
+                        Text(
+                            text = "${dlProgress.toInt()}%",
+                            color = AccentCyan,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(12.dp))
+                    OutlinedButton(
+                        onClick = { viewModel.cancelModelDownload() },
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.Red),
+                        border = BorderStroke(1.dp, Color.Red.copy(alpha = 0.6f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Cancelar Descarga")
                     }
                 } else {
-                    Text("Estado: No instalado.", color = Color.Red, fontSize = 14.sp)
-                    if (error != null) {
-                        Text(error!!, color = Color.Red, fontSize = 12.sp)
+                    Text("ESTADO: NO INSTALADO", color = Color(0xFFFFB74D), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Text("Para habilitar la IA desconectada necesitas descargar el archivo .task (529 MB).", color = Color.Gray, fontSize = 12.sp)
+
+                    if (dlError != null || error != null) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(dlError ?: error ?: "", color = Color.Red, fontSize = 12.sp)
                     }
-                    Spacer(modifier = Modifier.height(16.dp))
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
                     Button(
-                        onClick = { filePickerLauncher.launch(arrayOf("*/*")) },
-                        colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = Color.Black)
+                        onClick = { viewModel.startModelDownload() },
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = Color.Black),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("IMPORTAR MODELO (.task)", fontWeight = FontWeight.Bold)
+                        Text("DESCARGAR GEMMA 3 (529 MB)", fontWeight = FontWeight.Bold)
                     }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    OutlinedButton(
+                        onClick = { viewModel.openModelDownloadLink() },
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = AccentCyan),
+                        border = BorderStroke(1.dp, AccentCyan.copy(alpha = 0.5f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("DESCARGAR EN EL NAVEGADOR")
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    OutlinedButton(
+                        onClick = { filePickerLauncher.launch(arrayOf("*/*")) },
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                        border = BorderStroke(1.dp, Color.Gray.copy(alpha = 0.5f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("IMPORTAR ARCHIVO DESCARGADO (.task)")
+                    }
+
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Tip: Si descargas el archivo desde el navegador o tu PC, cópialo a la carpeta Descargas e impórtalo aquí.",
+                        color = Color.DarkGray,
+                        fontSize = 11.sp
+                    )
                 }
             }
         }
@@ -2619,132 +3774,110 @@ fun SystemTabContent(viewModel: ChatViewModel) {
 @Composable
 fun ChatBubbleContainer(message: Message) {
     val isUser = message.sender == Sender.USER
-    val format = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
-    val timeString = remember(message.timestampMs) { format.format(Date(message.timestampMs)) }
 
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("msg_${message.id}"),
-        horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start
-    ) {
-        Column(
-            modifier = Modifier.fillMaxWidth(0.85f),
-            horizontalAlignment = if (isUser) Alignment.End else Alignment.Start
+    if (isUser) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("msg_${message.id}"),
+            horizontalArrangement = Arrangement.End
         ) {
-            // Message bubble content
-            Box(
-                modifier = Modifier
-                    .clip(
-                        if (isUser) {
-                            RoundedCornerShape(
-                                topStart = 16.dp,
-                                topEnd = 16.dp,
-                                bottomStart = 16.dp,
-                                bottomEnd = 0.dp
-                            )
-                        } else {
-                            RoundedCornerShape(
-                                topStart = 16.dp,
-                                topEnd = 16.dp,
-                                bottomStart = 0.dp,
-                                bottomEnd = 16.dp
-                            )
-                        }
-                    )
-                    .background(
-                        if (isUser) {
-                            CyanTint10
-                        } else {
-                            DarkCardBg
-                        }
-                    )
-                    .border(
-                        width = 1.dp,
-                        color = if (isUser) AccentCyan.copy(alpha = 0.4f) else AccentCyan.copy(alpha = 0.15f),
-                        shape = if (isUser) {
-                            RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomStart = 16.dp, bottomEnd = 0.dp)
-                        } else {
-                            RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomStart = 0.dp, bottomEnd = 16.dp)
-                        }
-                    )
-                    .padding(horizontal = 14.dp, vertical = 10.dp)
+            Surface(
+                color = Color(0xFF1A2536),
+                shape = RoundedCornerShape(22.dp),
+                border = BorderStroke(0.5.dp, AccentCyan.copy(alpha = 0.25f)),
+                modifier = Modifier.widthIn(max = 310.dp)
             ) {
-                Column {
+                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp)) {
                     if (message.imageResourceId != null) {
                         coil.compose.AsyncImage(
                             model = message.imageResourceId,
-                            contentDescription = "Imagen adjunta de AETHER",
+                            contentDescription = "Imagen adjunta del usuario",
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(max = 200.dp)
-                                .clip(RoundedCornerShape(8.dp))
+                                .clip(RoundedCornerShape(12.dp))
                                 .padding(bottom = 8.dp),
                             contentScale = androidx.compose.ui.layout.ContentScale.Fit
-                        )
-                    } else if (message.imageUrl != null) {
-                        coil.compose.AsyncImage(
-                            model = message.imageUrl,
-                            contentDescription = "Imagen generada por AETHER",
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 200.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .padding(bottom = 8.dp),
-                            contentScale = androidx.compose.ui.layout.ContentScale.Crop
                         )
                     }
                     Text(
                         text = message.text,
-                        color = if (isUser) BubbleUserText else BubbleAetherText,
+                        color = BubbleUserText,
                         style = MaterialTheme.typography.bodyLarge,
                         modifier = Modifier.testTag("msg_text_${message.id}")
                     )
                 }
             }
-
-            Spacer(modifier = Modifier.height(3.dp))
-
-            // Footer with metadata
+        }
+    } else {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("msg_${message.id}"),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.padding(horizontal = 4.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                if (!isUser) {
-                    val statusColor = when (message.status) {
-                        MessageStatus.VERIFIED -> StatusGreen
-                        MessageStatus.UNCERTAIN -> StatusAmber
-                        MessageStatus.CONTRADICTED -> StatusRed
-                    }
-                    val statusText = when (message.status) {
-                        MessageStatus.VERIFIED -> "RESPALDADA"
-                        MessageStatus.UNCERTAIN -> "SIN RESPALDO"
-                        MessageStatus.CONTRADICTED -> "CONTRADICE FUENTE"
-                    }
+                AELogoIcon(modifier = Modifier.size(24.dp))
+                Text(
+                    text = "AETHER",
+                    color = TextPrincipal,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.6.sp
+                )
+                if (message.status == MessageStatus.VERIFIED) {
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(3.dp))
-                            .background(statusColor.copy(alpha = 0.12f))
-                            .padding(horizontal = 4.dp, vertical = 2.dp)
-                    ) {
-                        Text(
-                            text = statusText,
-                            color = statusColor,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontSize = 8.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(StatusGreen)
+                    )
+                } else if (message.status == MessageStatus.CONTRADICTED) {
+                    Text(
+                        text = "Revisión",
+                        color = StatusRed,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium
+                    )
                 }
+            }
 
-                Text(
-                    text = timeString,
-                    color = TextPrincipal.copy(alpha = 0.45f),
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 9.sp
+            if (message.imageResourceId != null) {
+                coil.compose.AsyncImage(
+                    model = message.imageResourceId,
+                    contentDescription = "Imagen adjunta de AETHER",
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 220.dp)
+                        .clip(RoundedCornerShape(14.dp)),
+                    contentScale = androidx.compose.ui.layout.ContentScale.Fit
+                )
+            } else if (message.imageUrl != null) {
+                coil.compose.AsyncImage(
+                    model = message.imageUrl,
+                    contentDescription = "Imagen generada por AETHER",
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 220.dp)
+                        .clip(RoundedCornerShape(14.dp)),
+                    contentScale = androidx.compose.ui.layout.ContentScale.Crop
                 )
             }
+
+            Text(
+                text = message.text,
+                color = BubbleAetherText,
+                style = MaterialTheme.typography.bodyLarge,
+                lineHeight = 23.sp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 32.dp)
+                    .testTag("msg_text_${message.id}")
+            )
         }
     }
 }

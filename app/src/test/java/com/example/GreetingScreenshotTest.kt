@@ -27,10 +27,14 @@ class GreetingScreenshotTest {
   @Test
   fun greeting_screenshot() {
     val context = ApplicationProvider.getApplicationContext<Context>()
+    val database = com.example.db.AppDatabase.getDatabase(context)
+    val repository = com.example.db.MessageRepository(database.messageDao())
     val vm = ChatViewModel(
+        context = context,
         voiceManager = VoiceManagerImpl(context),
         visionManager = VisionManagerImpl(context),
-        pythonBridgeManager = PythonBridgeManagerImpl(context)
+        pythonBridgeManager = PythonBridgeManagerImpl(context),
+        repository = repository
     )
     composeTestRule.setContent {
         MyApplicationTheme {
