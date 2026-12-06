@@ -102,6 +102,16 @@ import kotlin.math.sin
 
 class MainActivity : ComponentActivity() {
 
+    override fun onResume() {
+        super.onResume()
+        com.example.manager.AetherForegroundTracker.onActivityResumed(this)
+    }
+
+    override fun onPause() {
+        com.example.manager.AetherForegroundTracker.onActivityPaused(this)
+        super.onPause()
+    }
+
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         if (level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW || level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
@@ -173,20 +183,36 @@ private fun launchPhysicalCamera(context: Context) {
 
 private fun imageProxyToBitmap(image: ImageProxy): Bitmap? {
     return try {
-        val planeProxy = image.planes[0]
-        val buffer = planeProxy.buffer
-        val bytes = ByteArray(buffer.remaining())
-        buffer.get(bytes)
-        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-        if (bitmap != null && image.imageInfo.rotationDegrees != 0) {
+        val rawBitmap = try {
+            image.toBitmap()
+        } catch (_: Throwable) {
+            val planeProxy = image.planes.firstOrNull() ?: return null
+            val buffer = planeProxy.buffer
+            val bytes = ByteArray(buffer.remaining())
+            buffer.get(bytes)
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        } ?: return null
+
+        val rotation = image.imageInfo.rotationDegrees
+        val rotated = if (rotation != 0) {
             val matrix = android.graphics.Matrix().apply {
-                postRotate(image.imageInfo.rotationDegrees.toFloat())
+                postRotate(rotation.toFloat())
             }
-            Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+            val out = Bitmap.createBitmap(rawBitmap, 0, 0, rawBitmap.width, rawBitmap.height, matrix, true)
+            if (out !== rawBitmap && !rawBitmap.isRecycled) {
+                rawBitmap.recycle()
+            }
+            out
         } else {
-            bitmap
+            rawBitmap
         }
-    } catch (e: Exception) {
+
+        val (normalized, shouldRecycle) = com.example.manager.LocalVisionEngine.prepareSoftwareBitmap(rotated, maxDim = 1280)
+        if (shouldRecycle && normalized !== rotated && !rotated.isRecycled) {
+            rotated.recycle()
+        }
+        normalized
+    } catch (_: Exception) {
         null
     }
 }
@@ -198,85 +224,138 @@ fun AetherCameraPreview(
     useFrontCamera: Boolean = false
 ) {
     val context = LocalContext.current
-
-
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     val cameraProviderFuture = remember { ProcessCameraProvider.getInstance(context) }
-    val imageCapture = remember { ImageCapture.Builder().build() }
+    val imageCapture = remember {
+        ImageCapture.Builder()
+            .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+            .build()
+    }
+    var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
+    var isCameraBound by remember { mutableStateOf(false) }
 
-    DisposableEffect(viewModel) {
-        viewModel.onCapturePhoto = {
-            suspendCancellableCoroutine { continuation ->
-                try {
-                    imageCapture.takePicture(
-                        ContextCompat.getMainExecutor(context),
-                        object : ImageCapture.OnImageCapturedCallback() {
-                            override fun onCaptureSuccess(imageProxy: ImageProxy) {
-                                try {
-                                    val bitmap = imageProxyToBitmap(imageProxy)
-                                    if (continuation.isActive) {
-                                        continuation.resume(bitmap)
+    LaunchedEffect(previewViewRef, useFrontCamera, lifecycleOwner) {
+        val previewView = previewViewRef ?: return@LaunchedEffect
+        isCameraBound = false
+        val provider = try {
+            suspendCancellableCoroutine<ProcessCameraProvider> { cont ->
+                cameraProviderFuture.addListener(
+                    {
+                        try {
+                            if (cont.isActive) cont.resume(cameraProviderFuture.get())
+                        } catch (e: Exception) {
+                            if (cont.isActive) cont.cancel(e)
+                        }
+                    },
+                    ContextCompat.getMainExecutor(context)
+                )
+            }
+        } catch (e: Exception) {
+            android.util.Log.e("AetherCamera", "Error obteniendo ProcessCameraProvider", e)
+            com.example.core.AetherCoreService.registrarError("vision", "CameraProvider no disponible: ${e.message}")
+            return@LaunchedEffect
+        }
+
+        try {
+            val preview = Preview.Builder().build().also {
+                it.setSurfaceProvider(previewView.surfaceProvider)
+            }
+            val preferredSelector = if (useFrontCamera) {
+                CameraSelector.DEFAULT_FRONT_CAMERA
+            } else {
+                CameraSelector.DEFAULT_BACK_CAMERA
+            }
+            val effectiveSelector = when {
+                provider.hasCamera(preferredSelector) -> preferredSelector
+                provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA) -> CameraSelector.DEFAULT_BACK_CAMERA
+                provider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA) -> CameraSelector.DEFAULT_FRONT_CAMERA
+                else -> preferredSelector
+            }
+            provider.unbindAll()
+            provider.bindToLifecycle(
+                lifecycleOwner,
+                effectiveSelector,
+                preview,
+                imageCapture
+            )
+            isCameraBound = true
+        } catch (e: Exception) {
+            isCameraBound = false
+            android.util.Log.e("AetherCamera", "Error binding CameraX preview", e)
+            com.example.core.AetherCoreService.registrarError("vision", "Error enlazando CameraX: ${e.message}")
+        }
+    }
+
+    DisposableEffect(viewModel, lifecycleOwner) {
+        viewModel.onCapturePhoto = captureBlock@{
+            // Esperar brevemente si el enlace CameraX aún está terminando
+            var waitCount = 0
+            while (!isCameraBound && waitCount < 16) {
+                kotlinx.coroutines.delay(120)
+                waitCount++
+            }
+
+            val capturedViaImageCapture = kotlinx.coroutines.withTimeoutOrNull(4500L) {
+                suspendCancellableCoroutine<Bitmap?> { continuation ->
+                    try {
+                        imageCapture.takePicture(
+                            ContextCompat.getMainExecutor(context),
+                            object : ImageCapture.OnImageCapturedCallback() {
+                                override fun onCaptureSuccess(imageProxy: ImageProxy) {
+                                    try {
+                                        val bitmap = imageProxyToBitmap(imageProxy)
+                                        if (continuation.isActive) {
+                                            continuation.resume(bitmap)
+                                        }
+                                    } catch (_: Exception) {
+                                        if (continuation.isActive) {
+                                            continuation.resume(null)
+                                        }
+                                    } finally {
+                                        imageProxy.close()
                                     }
-                                } catch (e: Exception) {
+                                }
+
+                                override fun onError(exception: ImageCaptureException) {
+                                    com.example.core.AetherCoreService.registrarError("vision", "Error en captura: ${exception.message}")
+                                    android.util.Log.w("AetherCamera", "ImageCapture fallback al visor en vivo: ${exception.message}")
                                     if (continuation.isActive) {
                                         continuation.resume(null)
                                     }
-                                } finally {
-                                    imageProxy.close()
                                 }
                             }
-
-                            override fun onError(exception: ImageCaptureException) {
-                                com.example.core.AetherCoreService.registrarError("vision", "Error en captura: ${exception.message}")
-                                android.util.Log.e("AetherCamera", "onError during image capture", exception)
-                                if (continuation.isActive) {
-                                    continuation.resume(null)
-                                }
-                            }
+                        )
+                    } catch (e: Exception) {
+                        android.util.Log.w("AetherCamera", "Excepción iniciando ImageCapture: ${e.message}")
+                        if (continuation.isActive) {
+                            continuation.resume(null)
                         }
-                    )
-                } catch (e: Exception) {
-                    com.example.core.AetherCoreService.registrarError("vision", "Exception starting image capture: ${e.message}")
-                    android.util.Log.e("AetherCamera", "Exception starting image capture", e)
-                    if (continuation.isActive) {
-                        continuation.resume(null)
                     }
                 }
+            }
+
+            if (capturedViaImageCapture != null) {
+                return@captureBlock capturedViaImageCapture
+            }
+
+            // Respaldo inmediato desde el fotograma vivo de PreviewView si ImageCapture falla o expira
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                runCatching { previewViewRef?.bitmap }.getOrNull()
             }
         }
         onDispose {
             viewModel.onCapturePhoto = null
+            if (cameraProviderFuture.isDone) {
+                runCatching { cameraProviderFuture.get().unbindAll() }
+            }
         }
     }
 
     AndroidView(
         factory = { ctx ->
-            val previewView = PreviewView(ctx).apply {
+            PreviewView(ctx).apply {
                 scaleType = PreviewView.ScaleType.FILL_CENTER
-            }
-            cameraProviderFuture.addListener({
-                try {
-                    val cameraProvider = cameraProviderFuture.get()
-                    val preview = Preview.Builder().build().also {
-                        it.setSurfaceProvider(previewView.surfaceProvider)
-                    }
-                    val cameraSelector = if (useFrontCamera) {
-                        CameraSelector.DEFAULT_FRONT_CAMERA
-                    } else {
-                        CameraSelector.DEFAULT_BACK_CAMERA
-                    }
-                    cameraProvider.unbindAll()
-                    cameraProvider.bindToLifecycle(
-                        lifecycleOwner,
-                        cameraSelector,
-                        preview,
-                        imageCapture
-                    )
-                } catch (e: Exception) {
-                    android.util.Log.e("AetherCamera", "Error binding CameraX preview", e)
-                }
-            }, ContextCompat.getMainExecutor(ctx))
-            previewView
+            }.also { previewViewRef = it }
         },
         modifier = modifier
     )
@@ -393,13 +472,21 @@ fun AetherAppScreen(viewModel: ChatViewModel) {
         }
     }
 
+    var pendingVisionAnalysisAfterPermission by remember { mutableStateOf(false) }
+
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { isGranted: Boolean ->
+        val runVision = pendingVisionAnalysisAfterPermission
+        pendingVisionAnalysisAfterPermission = false
         if (isGranted) {
-            launchPhysicalCamera(context)
+            if (runVision) {
+                viewModel.triggerCameraVision()
+            } else {
+                launchPhysicalCamera(context)
+            }
         } else {
-            Toast.makeText(context, "Se requiere permiso de cámara para abrir la cámara física", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "Se requiere permiso de cámara para usar el visor óptico", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -552,15 +639,24 @@ fun AetherAppScreen(viewModel: ChatViewModel) {
     LaunchedEffect(cameraActionTrigger) {
         cameraActionTrigger?.let { prompt ->
             viewModel.selectTab(AetherTab.VISION)
-            kotlinx.coroutines.delay(300) // Give UI time to switch to the tab and initialize CameraPreview
+            val p = prompt.lowercase()
+            val wantsOpticalAnalysis = p.contains("ves") || p.contains("visor") || p.contains("foto") ||
+                p.contains("viendo") || p.contains(" ve") || p.contains("veo") ||
+                p.contains("mira") || p.contains("analiza")
+
             if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-                val p = prompt.lowercase()
-                if (p.contains("ves") || p.contains("visor") || p.contains("foto") || p.contains("viendo") || p.contains(" ve") || p.contains("veo")) {
+                if (wantsOpticalAnalysis) {
+                    var waitSteps = 0
+                    while (viewModel.onCapturePhoto == null && waitSteps < 16) {
+                        kotlinx.coroutines.delay(150)
+                        waitSteps++
+                    }
                     viewModel.triggerCameraVision()
                 } else {
                     launchPhysicalCamera(context)
                 }
             } else {
+                pendingVisionAnalysisAfterPermission = wantsOpticalAnalysis
                 cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
             }
             viewModel.clearCameraActionTrigger()
@@ -2905,6 +3001,9 @@ fun AgentsTabContent(viewModel: ChatViewModel) {
                 )
 
                 val queries = listOf(
+                    "pon Bohemian Rhapsody de Queen en YouTube",
+                    "reproduce el vídeo de cómo hacer tortilla de patatas",
+                    "ponme música de Estopa en YouTube Music",
                     "Busca dispositivos cercanos por Wi-Fi y Bluetooth",
                     "Imprime un resumen de estado con Aether",
                     "Muestra la galería ordenada por carpetas",
@@ -3168,273 +3267,295 @@ fun VisionTabContent(viewModel: ChatViewModel) {
     val cameras by viewModel.cameras.collectAsStateWithLifecycle()
     val visions by viewModel.visions.collectAsStateWithLifecycle()
     val isLooking by viewModel.isCustomLookActive.collectAsStateWithLifecycle()
+    val visionEngineStatus by viewModel.visionEngineStatus.collectAsStateWithLifecycle()
+    val connectionMode by viewModel.connectionMode.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
     val cameraPermissionState = rememberPermissionState(android.Manifest.permission.CAMERA)
+    var autoAnalyzeOnGrant by remember { mutableStateOf(false) }
 
-    LazyColumn(
+    LaunchedEffect(cameraPermissionState.status.isGranted, autoAnalyzeOnGrant) {
+        if (cameraPermissionState.status.isGranted && autoAnalyzeOnGrant) {
+            autoAnalyzeOnGrant = false
+            kotlinx.coroutines.delay(500)
+            viewModel.triggerCameraVision()
+        }
+    }
+
+    Column(
         modifier = Modifier
             .fillMaxSize()
             .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-        contentPadding = PaddingValues(bottom = 24.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Explanatory card
-        item {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = DarkCardBg),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(0.5.dp, AccentCyan.copy(alpha = 0.15f), RoundedCornerShape(12.dp))
-            ) {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    Text(
-                        text = "CAPA DE VISIÓN AUTÓNOMA (aether_vision.py)",
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Bold,
-                        color = AccentCyan,
-                        fontSize = 11.sp,
-                        letterSpacing = 1.sp
+        // Visor óptico persistente (no se desvincula al hacer scroll en el historial)
+        Card(
+            colors = CardDefaults.cardColors(containerColor = DarkCardBg),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(210.dp)
+                .border(0.5.dp, AccentCyan.copy(alpha = 0.2f), RoundedCornerShape(12.dp))
+        ) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                if (cameraPermissionState.status.isGranted) {
+                    AetherCameraPreview(
+                        viewModel = viewModel,
+                        useFrontCamera = selectedCamera.contains("Front") || selectedCamera.contains("Frontal"),
+                        modifier = Modifier.fillMaxSize()
                     )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = "Aether interroga la cámara del dispositivo de manera autónoma cuando registra alta curiosidad o el lapso excede las 2 horas. LLaVA describe y archiva de manera episódica.",
-                        color = TextPrincipal.copy(alpha = 0.7f),
-                        fontSize = 11.sp
-                    )
-                }
-            }
-        }
-
-        // Selected camera & Trigger buttons
-        item {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = DarkCardBg),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(0.5.dp, AccentCyan.copy(alpha = 0.15f), RoundedCornerShape(12.dp))
-            ) {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    Text(
-                        text = "DISPOSITIVO ÓPTICO Y CAPTURA",
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Bold,
-                        color = AccentCyan,
-                        fontSize = 10.sp,
-                        letterSpacing = 1.sp
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    cameras.forEach { camera ->
-                        val isSelected = selectedCamera == camera
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(if (isSelected) AccentCyan.copy(alpha = 0.1f) else BackgroundDark)
-                                .clickable { viewModel.selectCamera(camera) }
-                                .padding(10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(10.dp)
-                                    .background(if (isSelected) AccentCyan else Color.Gray, CircleShape)
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Text(
-                                text = camera,
-                                color = if (isSelected) AccentCyan else TextPrincipal.copy(alpha = 0.7f),
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                fontSize = 12.sp,
-                                fontFamily = FontFamily.Monospace
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(4.dp))
-                    }
-
-                    Spacer(modifier = Modifier.height(14.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Button(
-                            onClick = { viewModel.triggerCameraVision() },
-                            enabled = !isLooking,
-                            colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = BackgroundDark),
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.weight(1.3f)
-                        ) {
-                            if (isLooking) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    CircularProgressIndicator(color = BackgroundDark, strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("ANALIZANDO...", fontSize = 10.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
-                                }
-                            } else {
-                                Text("ANALIZAR (LLaVA)", fontSize = 10.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
-                            }
-                        }
-
-                        // Physical Camera Launcher Button from Vision Tab
-                        Button(
-                            onClick = {
-                                if (cameraPermissionState.status.isGranted) {
-                                    launchPhysicalCamera(context)
-                                } else {
-                                    cameraPermissionState.launchPermissionRequest()
-                                }
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = DarkCardBg, contentColor = AccentCyan),
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .border(1.dp, AccentCyan.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.CameraAlt,
-                                contentDescription = "Camera Physical",
-                                modifier = Modifier.size(14.dp),
-                                tint = AccentCyan
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("ABRIR CÁMARA", fontSize = 10.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
-                        }
-                    }
-                }
-            }
-        }
-
-        // Real-Time Camera Viewfinder & HUD scanning overlay
-        item {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = DarkCardBg),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(220.dp)
-                    .border(0.5.dp, AccentCyan.copy(alpha = 0.15f), RoundedCornerShape(12.dp))
-            ) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    if (cameraPermissionState.status.isGranted) {
-                        AetherCameraPreview(
-                            viewModel = viewModel,
-                            useFrontCamera = selectedCamera.contains("Front") || selectedCamera.contains("Frontal"),
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    } else {
-                        // Futuristic Placeholder when permission is missing
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(BackgroundDark),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(16.dp)) {
-                                Icon(
-                                    imageVector = Icons.Default.VideocamOff,
-                                    contentDescription = "Camera Muted",
-                                    tint = StatusAmber.copy(alpha = 0.6f),
-                                    modifier = Modifier.size(28.dp)
-                                )
-                                Spacer(modifier = Modifier.height(8.dp))
-                                Text(
-                                    text = "CANAL ÓPTICO EN REPOSO",
-                                    fontFamily = FontFamily.Monospace,
-                                    color = TextPrincipal.copy(alpha = 0.7f),
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Button(
-                                    onClick = { cameraPermissionState.launchPermissionRequest() },
-                                    colors = ButtonDefaults.buttonColors(containerColor = AccentCyan.copy(alpha = 0.2f), contentColor = AccentCyan),
-                                    shape = RoundedCornerShape(6.dp),
-                                    modifier = Modifier.height(28.dp),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
-                                ) {
-                                    Text("CONCEDER ACCESO REALTIME", fontSize = 9.sp, fontFamily = FontFamily.Monospace)
-                                }
-                            }
-                        }
-                    }
-
-                    // Scanning HUD Graphic Overlap
-                    val infiniteTransition = rememberInfiniteTransition(label = "scanning")
-                    val pulseRadius by infiniteTransition.animateFloat(
-                        initialValue = 40f,
-                        targetValue = 90f,
-                        animationSpec = infiniteRepeatable(
-                            animation = tween(1200, easing = EaseInOutSine),
-                            repeatMode = RepeatMode.Reverse
-                        ),
-                        label = "radius"
-                    )
-
-                    val rotationAngle by infiniteTransition.animateFloat(
-                        initialValue = 0f,
-                        targetValue = 360f,
-                        animationSpec = infiniteRepeatable(
-                            animation = tween(4000, easing = LinearEasing),
-                            repeatMode = RepeatMode.Restart
-                        ),
-                        label = "angle"
-                    )
-
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val centerX = size.width / 2f
-                        val centerY = size.height / 2f
-
-                        // Radial grids drawing
-                        drawCircle(color = AccentCyan.copy(alpha = 0.08f), radius = pulseRadius, center = Offset(centerX, centerY))
-                        drawCircle(color = AccentCyan.copy(alpha = 0.2f), radius = 60f, center = Offset(centerX, centerY), style = Stroke(1f))
-                        drawCircle(color = AccentCyan.copy(alpha = 0.08f), radius = 110f, center = Offset(centerX, centerY), style = Stroke(1.5f))
-
-                        // Crosshairs lines
-                        drawLine(color = AccentCyan.copy(alpha = 0.15f), start = Offset(centerX - 130f, centerY), end = Offset(centerX + 130f, centerY), strokeWidth = 1f)
-                        drawLine(color = AccentCyan.copy(alpha = 0.15f), start = Offset(centerX, centerY - 80f), end = Offset(centerX, centerY + 80f), strokeWidth = 1f)
-
-                        // Sights corner bounds rotating
-                        val radiusCorner = 75f
-                        val angleRad = rotationAngle * Math.PI / 180f
-                        val cornerX = centerX + radiusCorner * cos(angleRad).toFloat()
-                        val cornerY = centerY + radiusCorner * sin(angleRad).toFloat()
-                        drawCircle(color = StatusAmber, radius = 5f, center = Offset(cornerX, cornerY))
-                        drawCircle(color = StatusGreen.copy(alpha = 0.4f), radius = 8f, center = Offset(centerX, centerY), style = Stroke(2f))
-                    }
-
-                    // Content details on top of viewfinder
+                } else {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(10.dp),
-                        contentAlignment = Alignment.BottomCenter
+                            .background(BackgroundDark),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier
-                                .background(BackgroundDark.copy(alpha = 0.65f), RoundedCornerShape(4.dp))
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
-                        ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(16.dp)) {
+                            Icon(
+                                imageVector = Icons.Default.VideocamOff,
+                                contentDescription = "Cámara desactivada",
+                                tint = StatusAmber.copy(alpha = 0.6f),
+                                modifier = Modifier.size(28.dp)
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
                             Text(
-                                text = if (isLooking) "ESPECTRO ÓPTICO: ESCANEANDO..." else "SENSOR DISPONIBLE - TRANSMISIÓN VIVO",
-                                color = if (isLooking) StatusAmber else StatusGreen,
+                                text = "CANAL ÓPTICO EN REPOSO",
                                 fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 9.sp,
-                                letterSpacing = 1.sp
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = if (isLooking) "ADQUISICIÓN EN CURSO" else "Listo en $selectedCamera",
                                 color = TextPrincipal.copy(alpha = 0.7f),
-                                fontSize = 9.sp
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
                             )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Button(
+                                onClick = { cameraPermissionState.launchPermissionRequest() },
+                                colors = ButtonDefaults.buttonColors(containerColor = AccentCyan.copy(alpha = 0.2f), contentColor = AccentCyan),
+                                shape = RoundedCornerShape(6.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 36.dp)
+                                    .testTag("vision_grant_camera_button"),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                            ) {
+                                Text("CONCEDER ACCESO REALTIME", fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                            }
                         }
+                    }
+                }
+
+                // Scanning HUD Graphic Overlap
+                val infiniteTransition = rememberInfiniteTransition(label = "scanning")
+                val pulseRadius by infiniteTransition.animateFloat(
+                    initialValue = 40f,
+                    targetValue = 90f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(1200, easing = EaseInOutSine),
+                        repeatMode = RepeatMode.Reverse
+                    ),
+                    label = "radius"
+                )
+
+                val rotationAngle by infiniteTransition.animateFloat(
+                    initialValue = 0f,
+                    targetValue = 360f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(4000, easing = LinearEasing),
+                        repeatMode = RepeatMode.Restart
+                    ),
+                    label = "angle"
+                )
+
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val centerX = size.width / 2f
+                    val centerY = size.height / 2f
+
+                    drawCircle(color = AccentCyan.copy(alpha = 0.08f), radius = pulseRadius, center = Offset(centerX, centerY))
+                    drawCircle(color = AccentCyan.copy(alpha = 0.2f), radius = 60f, center = Offset(centerX, centerY), style = Stroke(1f))
+                    drawCircle(color = AccentCyan.copy(alpha = 0.08f), radius = 110f, center = Offset(centerX, centerY), style = Stroke(1.5f))
+
+                    drawLine(color = AccentCyan.copy(alpha = 0.15f), start = Offset(centerX - 130f, centerY), end = Offset(centerX + 130f, centerY), strokeWidth = 1f)
+                    drawLine(color = AccentCyan.copy(alpha = 0.15f), start = Offset(centerX, centerY - 80f), end = Offset(centerX, centerY + 80f), strokeWidth = 1f)
+
+                    val radiusCorner = 75f
+                    val angleRad = rotationAngle * Math.PI / 180f
+                    val cornerX = centerX + radiusCorner * cos(angleRad).toFloat()
+                    val cornerY = centerY + radiusCorner * sin(angleRad).toFloat()
+                    drawCircle(color = StatusAmber, radius = 5f, center = Offset(cornerX, cornerY))
+                    drawCircle(color = StatusGreen.copy(alpha = 0.4f), radius = 8f, center = Offset(centerX, centerY), style = Stroke(2f))
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(10.dp),
+                    contentAlignment = Alignment.BottomCenter
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .background(BackgroundDark.copy(alpha = 0.72f), RoundedCornerShape(6.dp))
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = if (isLooking) "ESPECTRO ÓPTICO: ANALIZANDO..." else "$visionEngineStatus",
+                            color = if (isLooking) StatusAmber else StatusGreen,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 9.sp,
+                            letterSpacing = 0.6.sp
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = if (isLooking) "ADQUISICIÓN EN CURSO" else "$selectedCamera · ${if (connectionMode == ConnectionMode.LOCAL) "OFFLINE" else "ONLINE+LOCAL"}",
+                            color = TextPrincipal.copy(alpha = 0.75f),
+                            fontSize = 9.sp
+                        )
                     }
                 }
             }
         }
+
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            contentPadding = PaddingValues(bottom = 24.dp)
+        ) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = DarkCardBg),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(0.5.dp, AccentCyan.copy(alpha = 0.15f), RoundedCornerShape(12.dp))
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Text(
+                            text = "MOTOR ÓPTICO DUAL (ONLINE + OFFLINE)",
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            color = AccentCyan,
+                            fontSize = 11.sp,
+                            letterSpacing = 1.sp
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "Combina visión en la nube (con rotación automática ante límites 429) y motor óptico local MediaPipe (detección, clasificación y telemetría) para analizar siempre, con o sin conexión.",
+                            color = TextPrincipal.copy(alpha = 0.75f),
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+            }
+
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = DarkCardBg),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(0.5.dp, AccentCyan.copy(alpha = 0.15f), RoundedCornerShape(12.dp))
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Text(
+                            text = "DISPOSITIVO ÓPTICO Y CAPTURA",
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            color = AccentCyan,
+                            fontSize = 10.sp,
+                            letterSpacing = 1.sp
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        cameras.forEach { camera ->
+                            val isSelected = selectedCamera == camera
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(if (isSelected) AccentCyan.copy(alpha = 0.1f) else BackgroundDark)
+                                    .clickable { viewModel.selectCamera(camera) }
+                                    .padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(10.dp)
+                                        .background(if (isSelected) AccentCyan else Color.Gray, CircleShape)
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(
+                                    text = camera,
+                                    color = if (isSelected) AccentCyan else TextPrincipal.copy(alpha = 0.7f),
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                    fontSize = 12.sp,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(4.dp))
+                        }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    if (cameraPermissionState.status.isGranted) {
+                                        viewModel.triggerCameraVision()
+                                    } else {
+                                        autoAnalyzeOnGrant = true
+                                        cameraPermissionState.launchPermissionRequest()
+                                    }
+                                },
+                                enabled = !isLooking,
+                                colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = BackgroundDark),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier
+                                    .weight(1.3f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("vision_analyze_button")
+                            ) {
+                                if (isLooking) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        CircularProgressIndicator(color = BackgroundDark, strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("ANALIZANDO...", fontSize = 10.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                                    }
+                                } else {
+                                    Text("ANALIZAR ESCENA", fontSize = 10.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                                }
+                            }
+
+                            Button(
+                                onClick = {
+                                    if (cameraPermissionState.status.isGranted) {
+                                        launchPhysicalCamera(context)
+                                    } else {
+                                        autoAnalyzeOnGrant = false
+                                        cameraPermissionState.launchPermissionRequest()
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = DarkCardBg, contentColor = AccentCyan),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .border(1.dp, AccentCyan.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                                    .testTag("vision_open_camera_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.CameraAlt,
+                                    contentDescription = "Cámara física",
+                                    modifier = Modifier.size(14.dp),
+                                    tint = AccentCyan
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("ABRIR CÁMARA", fontSize = 10.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                            }
+                        }
+                    }
+                }
+            }
 
         // LLaVA description history
         item {
@@ -3507,6 +3628,7 @@ fun VisionTabContent(viewModel: ChatViewModel) {
                     }
                 }
             }
+        }
         }
     }
 }
@@ -3590,13 +3712,17 @@ fun SystemTabContent(viewModel: ChatViewModel) {
     }
 
     var showDeleteConfirmation by remember { mutableStateOf(false) }
+    val youtubeKeyMetadata by viewModel.youtubeKeyMetadata.collectAsStateWithLifecycle()
+    val youtubeSettingsMsg by viewModel.youtubeSettingsMessage.collectAsStateWithLifecycle()
+    var youtubeApiKeyInput by remember { mutableStateOf("") }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .verticalScroll(rememberScrollState())
             .padding(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
+        verticalArrangement = Arrangement.Top
     ) {
         if (showDeleteConfirmation) {
             AlertDialog(
@@ -3768,6 +3894,95 @@ fun SystemTabContent(viewModel: ChatViewModel) {
                 }
             }
         }
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = BackgroundDark.copy(alpha = 0.6f)),
+            border = BorderStroke(1.dp, AccentCyan.copy(alpha = 0.35f))
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Text(
+                    text = "Resolución YouTube Data API v3",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = if (youtubeKeyMetadata.configured) {
+                        "Estado: API key cifrada en Android Keystore (${youtubeKeyMetadata.maskedPreview})."
+                    } else {
+                        "Estado: Sin API key (usará fallback de búsqueda directa en YouTube)."
+                    },
+                    color = if (youtubeKeyMetadata.configured) StatusGreen else Color(0xFFFFB74D),
+                    fontSize = 12.sp
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = youtubeApiKeyInput,
+                    onValueChange = { youtubeApiKeyInput = it },
+                    label = { Text("YouTube Data API v3 Key", fontSize = 12.sp) },
+                    placeholder = { Text("Pega tu API key aquí", fontSize = 12.sp) },
+                    singleLine = true,
+                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = AccentCyan,
+                        unfocusedBorderColor = AccentCyan.copy(alpha = 0.4f),
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White,
+                        focusedLabelColor = AccentCyan,
+                        unfocusedLabelColor = Color.Gray
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("youtube_api_key_input")
+                )
+                if (!youtubeSettingsMsg.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = youtubeSettingsMsg.orEmpty(),
+                        color = AccentCyan,
+                        fontSize = 11.5.sp
+                    )
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            viewModel.saveYouTubeApiKey(youtubeApiKeyInput)
+                            youtubeApiKeyInput = ""
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = Color.Black),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("youtube_api_key_save_button")
+                    ) {
+                        Text("Guardar API key", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            viewModel.clearYouTubeApiKey()
+                            youtubeApiKeyInput = ""
+                        },
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                        border = BorderStroke(1.dp, Color.Gray.copy(alpha = 0.5f)),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("youtube_api_key_clear_button")
+                    ) {
+                        Text("Borrar", fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(24.dp))
     }
 }
 

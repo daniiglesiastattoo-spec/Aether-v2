@@ -115,10 +115,10 @@ class CiManifestAndReleaseAcceptanceTest {
         assertTrue(buildGradle.contains("applicationId = \"com.daniiglesias.aether.app\""))
         assertTrue(buildGradle.contains("keyAlias = \"upload\""))
         assertTrue(buildGradle.contains("providers.gradleProperty(\"versionCode\")"))
-        assertTrue(buildGradle.contains("maxOf(175, ciVersionCode ?: 175)"))
+        assertTrue(buildGradle.contains("maxOf(179, ciVersionCode ?: 179)"))
 
         // Monotonía en workflow: BASE_FLOOR + GITHUB_RUN_NUMBER crece estrictamente por ejecución
-        assertTrue(workflow.contains("BASE_FLOOR=175"))
+        assertTrue(workflow.contains("BASE_FLOOR=179"))
         assertTrue(workflow.contains("MONO_CODE=\$((BASE_FLOOR + GITHUB_RUN_NUMBER))"))
         assertTrue(workflow.contains("jarsigner -verify -strict"))
         assertTrue(workflow.contains("r0adkll/upload-google-play@v1"))

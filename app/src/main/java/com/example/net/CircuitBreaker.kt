@@ -33,4 +33,9 @@ object CircuitBreaker {
         }
         return@withLock false
     }
+
+    suspend fun reset() = mutex.withLock {
+        consecutiveFailures.clear()
+        openUntil.clear()
+    }
 }

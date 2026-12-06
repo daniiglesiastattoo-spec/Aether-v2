@@ -47,4 +47,11 @@ object RateLimiter {
         }
         return@withLock false
     }
+
+    suspend fun reset() = mutex.withLock {
+        buckets.values.forEach { bucket ->
+            bucket.tokens = bucket.maxTokens.toFloat()
+            bucket.lastRefillTime = System.currentTimeMillis()
+        }
+    }
 }

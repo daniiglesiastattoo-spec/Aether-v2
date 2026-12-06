@@ -12,7 +12,7 @@ android {
 
   val ciVersionCode = providers.gradleProperty("versionCode").orNull?.toIntOrNull()
   val ciVersionName = providers.gradleProperty("versionName").orNull?.takeIf { it.isNotBlank() }
-  val resolvedVersionCode = maxOf(175, ciVersionCode ?: 175)
+  val resolvedVersionCode = maxOf(179, ciVersionCode ?: 179)
 
   defaultConfig {
     applicationId = "com.daniiglesias.aether.app"

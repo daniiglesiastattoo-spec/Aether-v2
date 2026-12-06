@@ -65,3 +65,17 @@ data class SystemCounterEntity(
     val totalSessions: Int = 1,
     val lastUpdatedMs: Long = System.currentTimeMillis()
 )
+
+@Entity(tableName = "youtube_search_cache")
+data class YouTubeCacheEntity(
+    @PrimaryKey val cacheKey: String,
+    val normalizedQuery: String,
+    val platform: String,
+    val mediaType: String,
+    val videoId: String,
+    val title: String,
+    val channelTitle: String,
+    val watchUrl: String,
+    val cachedAtMs: Long = System.currentTimeMillis()
+)
+

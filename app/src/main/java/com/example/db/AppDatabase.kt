@@ -21,6 +21,7 @@ import com.example.model.SelfEditPolicyStateEntity
 import com.example.model.SystemCounterEntity
 import com.example.model.UserProfileEntity
 import com.example.model.WorldNodeEntity
+import com.example.model.YouTubeCacheEntity
 
 @Database(
     entities = [
@@ -37,9 +38,10 @@ import com.example.model.WorldNodeEntity
         AuditLogEntryEntity::class,
         PatchBackupEntity::class,
         SelfEditPolicyStateEntity::class,
-        PullRequestRecordEntity::class
+        PullRequestRecordEntity::class,
+        YouTubeCacheEntity::class
     ],
-    version = 10,
+    version = 11,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -57,6 +59,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun patchBackupDao(): PatchBackupDao
     abstract fun selfEditPolicyDao(): SelfEditPolicyDao
     abstract fun pullRequestDao(): PullRequestDao
+    abstract fun youtubeCacheDao(): YouTubeCacheDao
 
     companion object {
         val MIGRATION_7_8 = object : Migration(7, 8) {
@@ -263,6 +266,26 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS youtube_search_cache (
+                        cacheKey TEXT NOT NULL PRIMARY KEY,
+                        normalizedQuery TEXT NOT NULL,
+                        platform TEXT NOT NULL,
+                        mediaType TEXT NOT NULL,
+                        videoId TEXT NOT NULL,
+                        title TEXT NOT NULL,
+                        channelTitle TEXT NOT NULL,
+                        watchUrl TEXT NOT NULL,
+                        cachedAtMs INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
@@ -273,7 +296,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "aether_db_v4"
                 )
-                    .addMigrations(MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
+                    .addMigrations(MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11)
                     .fallbackToDestructiveMigration(true)
                     .build()
                 INSTANCE = instance

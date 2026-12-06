@@ -11,6 +11,7 @@ import com.example.model.ReflectionRuleEntity
 import com.example.model.SystemCounterEntity
 import com.example.model.UserProfileEntity
 import com.example.model.WorldNodeEntity
+import com.example.model.YouTubeCacheEntity
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -124,3 +125,19 @@ interface SystemCounterDao {
         return next
     }
 }
+
+@Dao
+interface YouTubeCacheDao {
+    @Query("SELECT * FROM youtube_search_cache WHERE cacheKey = :cacheKey LIMIT 1")
+    suspend fun getByKey(cacheKey: String): YouTubeCacheEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entry: YouTubeCacheEntity)
+
+    @Query("DELETE FROM youtube_search_cache WHERE cachedAtMs < :minTimestampMs")
+    suspend fun pruneExpired(minTimestampMs: Long): Int
+
+    @Query("DELETE FROM youtube_search_cache")
+    suspend fun clearAll(): Int
+}
+

@@ -156,6 +156,23 @@ class ChatViewModel(
     private val _gitHubRepoConfig = MutableStateFlow(GitHubRepoConfig())
     val gitHubRepoConfig: StateFlow<GitHubRepoConfig> = _gitHubRepoConfig.asStateFlow()
 
+    // --- YOUTUBE DATA API v3 & LAUNCHER ---
+    private val youtubeApiKeyStore: com.example.manager.YouTubeApiKeyStore =
+        com.example.manager.AndroidKeystoreYouTubeApiKeyStore(context)
+    private val youtubeResolver: com.example.manager.YouTubeResolver by lazy {
+        val cacheDao = com.example.db.AppDatabase.getDatabase(context).youtubeCacheDao()
+        com.example.manager.YouTubeResolver(
+            apiKeyProvider = { youtubeApiKeyStore.readApiKey() },
+            cacheStore = com.example.manager.RoomYouTubeCacheStore(cacheDao),
+            transport = com.example.manager.OkHttpYouTubeSearchTransport()
+        )
+    }
+    private val _youtubeKeyMetadata = MutableStateFlow(com.example.manager.YouTubeApiKeyMetadata(configured = false))
+    val youtubeKeyMetadata: StateFlow<com.example.manager.YouTubeApiKeyMetadata> = _youtubeKeyMetadata.asStateFlow()
+
+    private val _youtubeSettingsMessage = MutableStateFlow<String?>(null)
+    val youtubeSettingsMessage: StateFlow<String?> = _youtubeSettingsMessage.asStateFlow()
+
     private val _messages = MutableStateFlow<List<Message>>(emptyList())
     val messages: StateFlow<List<Message>> = _messages.asStateFlow()
 
@@ -260,6 +277,9 @@ class ChatViewModel(
 
     private val _isCustomLookActive = MutableStateFlow(false)
     val isCustomLookActive: StateFlow<Boolean> = _isCustomLookActive.asStateFlow()
+
+    private val _visionEngineStatus = MutableStateFlow("Motor Óptico Local listo")
+    val visionEngineStatus: StateFlow<String> = _visionEngineStatus.asStateFlow()
 
     private val _externalLinkTrigger = MutableStateFlow<String?>(null)
     val externalLinkTrigger: StateFlow<String?> = _externalLinkTrigger.asStateFlow()
@@ -857,32 +877,23 @@ class ChatViewModel(
                 return fallbackDesc
             }
 
-            val localTags = localVisionEngine.analyze(bitmap)
+            val optical = localVisionEngine.analyzeDetailed(bitmap)
             val telemetry = GalleryManager.analyzeVisualTelemetry(context, bitmap, item)
-            val isOnline = _connectionMode.value == ConnectionMode.ONLINE
-            val apiKey = BuildConfig.GEMINI_API_KEY
-            val hasValidKey = apiKey.isNotBlank() && apiKey != "MY_GEM" && apiKey != "MY_GEMINI_API_KEY"
+            val isOnline = _connectionMode.value == ConnectionMode.ONLINE && isInternetAvailable()
 
-            val finalDescription = if (isOnline && hasValidKey) {
-                val prompt = buildString {
-                    append("Describe detalladamente en español el contenido visual de este archivo de la galería llamado '${item.displayName}' ")
-                    append("(carpeta '${item.folderName}', ${if (item.mediaType == GalleryMediaType.VIDEO) "fotograma de vídeo" else "fotografía"}). ")
-                    append("Señala objetos, personas/escena, textos visibles, ambiente y contexto. ")
-                    append("Etiquetas visuales locales: $localTags. Telemetría: $telemetry")
-                }
-                val cloudResp = generateGeminiVisionResponse(bitmap, prompt, true, "$localTags | $telemetry")
-                if (cloudResp.startsWith("NÚCLEO AETHER: [ALERTA") ||
-                    cloudResp.startsWith("NÚCLEO AETHER: Conexión") ||
-                    cloudResp.startsWith("NÚCLEO AETHER: Adquisición") ||
-                    cloudResp.startsWith("NÚCLEO AETHER: [Aviso")) {
-                    "Análisis visual local (${item.displayName}): $localTags. $telemetry"
-                } else {
-                    cloudResp
-                }
-            } else {
-                val typeLabel = if (item.mediaType == GalleryMediaType.VIDEO) "Vídeo" else "Imagen"
-                "$typeLabel '${item.displayName}' (carpeta '${item.folderName}'): $localTags. $telemetry"
+            val prompt = buildString {
+                append("Describe detalladamente en español el contenido visual de este archivo de la galería llamado '${item.displayName}' ")
+                append("(carpeta '${item.folderName}', ${if (item.mediaType == GalleryMediaType.VIDEO) "fotograma de vídeo" else "fotografía"}). ")
+                append("Señala objetos, personas/escena, textos visibles, ambiente y contexto. ")
+                append("Etiquetas visuales locales: ${optical.compactTags}. Telemetría: $telemetry")
             }
+            val finalDescription = analyzeVisionBitmap(
+                bitmap = bitmap,
+                prompt = prompt,
+                isOnlineRequested = isOnline,
+                extraContext = telemetry,
+                precomputedOptical = optical
+            )
 
             saveGalleryDescription(uriKey, finalDescription)
             val cleanKey = item.displayName.lowercase().substringBeforeLast('.')
@@ -924,9 +935,13 @@ class ChatViewModel(
             _batchDescribeProgress.value = 0f
             try {
                 val targets = itemsToDescribe.take(25)
+                val isOnline = _connectionMode.value == ConnectionMode.ONLINE && isInternetAvailable()
                 targets.forEachIndexed { idx, item ->
                     describeGalleryItemInternal(item)
                     _batchDescribeProgress.value = (idx + 1).toFloat() / targets.size.toFloat()
+                    if (isOnline && idx < targets.lastIndex) {
+                        delay(650L)
+                    }
                 }
                 _galleryStatusMessage.value = "Análisis visual completado para ${targets.size} archivo(s)."
             } finally {
@@ -1403,6 +1418,7 @@ class ChatViewModel(
 
                 _reflectionRules.value = memoryStore.getActiveRules()
                 _actionReceipts.value = memoryStore.getReceipts()
+                _youtubeKeyMetadata.value = youtubeApiKeyStore.getMetadata()
                 seedBeliefs()
                 refreshSelfNarrative()
 
@@ -1883,6 +1899,17 @@ class ChatViewModel(
                 (msgLower.contains("usb") && (msgLower.contains("conect") || msgLower.contains("detect") || msgLower.contains("busca") || msgLower.contains("escanea") || msgLower.contains("mac") || msgLower.contains("windows") || msgLower.contains("movil") || msgLower.contains("móvil") || msgLower.contains("abre") || msgLower.contains("explora")))
             )
 
+        val youtubeIntent = if (!isCameraCmd && !isGalleryCmd && !isNearbyDeviceCmd) {
+            com.example.manager.YouTubeIntentParser.parse(text)
+        } else {
+            null
+        }
+        val mediaPlaybackCmd = if (youtubeIntent == null && !isCameraCmd && !isGalleryCmd && !isNearbyDeviceCmd) {
+            com.example.manager.MediaPlaybackIntentParser.parse(text)
+        } else {
+            null
+        }
+
         // External link triggers (only when online)
         val detectedUrl = com.example.manager.WebReaderManager.extractFirstUrl(text)
         val isExplicitWebInspection = detectedUrl != null ||
@@ -1894,9 +1921,9 @@ class ChatViewModel(
             msgLower.contains("analiza la web") || msgLower.contains("analizar la web")
 
         var triggeredExternalLink = false
-        if (!isGalleryCmd && !isNearbyDeviceCmd && currentModeNow == ConnectionMode.ONLINE) {
-            if (msgLower.startsWith("reproduce ") || msgLower.startsWith("pon ") || msgLower.startsWith("buscar cancion ") || msgLower.startsWith("busca la cancion ")) {
-                val query = text.replace(Regex("(?i)^(reproduce|pon|buscar cancion|busca la cancion|buscar canción|busca la canción)\\s+"), "").trim()
+        if (youtubeIntent == null && !isGalleryCmd && !isNearbyDeviceCmd && currentModeNow == ConnectionMode.ONLINE) {
+            if (msgLower.startsWith("buscar cancion ") || msgLower.startsWith("busca la cancion ") || msgLower.startsWith("buscar canción ") || msgLower.startsWith("busca la canción ")) {
+                val query = text.replace(Regex("(?i)^(buscar cancion|busca la cancion|buscar canción|busca la canción)\\s+"), "").trim()
                 val url = "https://www.youtube.com/results?search_query=" + java.net.URLEncoder.encode(query, "UTF-8")
                 triggerExternalLink(url)
                 triggeredExternalLink = true
@@ -1915,7 +1942,7 @@ class ChatViewModel(
 
         // System Commands
         var systemActionName: String? = null
-        if (!isNearbyDeviceCmd && !isCameraCmd && !isGalleryCmd) {
+        if (youtubeIntent == null && !isNearbyDeviceCmd && !isCameraCmd && !isGalleryCmd) {
             when {
                 msgLower.contains("volumen al máximo") || msgLower.contains("volumen al maximo") || msgLower.contains("sube el volumen") || msgLower.contains("subir volumen") || msgLower.contains("volumen a tope") -> {
                     triggerSystemAction("volume_max"); systemActionName = "volume_max"
@@ -1957,7 +1984,7 @@ class ChatViewModel(
 
         // Universal App Opening Trigger
         val openAppRegex = Regex("(?i)\\b(abre|abrir|ejecuta|ejecutar|inicia|iniciar|lanza|lanzar|entra\\s+en|entra\\s+a|entrar\\s+en|entrar\\s+a)\\b\\s+(?:la\\s+app\\s+(?:de\\s+)?|la\\s+aplicacion\\s+(?:de\\s+)?|la\\s+aplicación\\s+(?:de\\s+)?|el\\s+programa\\s+|los\\s+|las\\s+|el\\s+|la\\s+)?([a-zA-Z0-9áéíóúñÁÉÍÓÚÑ._\\s-]+)")
-        val rawOpenMatch = if (!isCameraCmd && !isGalleryCmd && !isNearbyDeviceCmd && !isSystemAction) openAppRegex.find(msgLower) else null
+        val rawOpenMatch = if (youtubeIntent == null && !isCameraCmd && !isGalleryCmd && !isNearbyDeviceCmd && !isSystemAction) openAppRegex.find(msgLower) else null
         val targetAppName = rawOpenMatch?.groupValues?.get(2)?.trim()
             ?.replace(Regex("(?i)\\s+(por\\s+favor|ahora|mismo)$"), "")
             ?.trim()
@@ -2044,7 +2071,7 @@ class ChatViewModel(
             _userProfile.value = activeProfile
             userName = activeProfile.name
 
-            val hasActionTriggered = matchResult != null || agendaMatch != null || isSystemAction ||
+            val hasActionTriggered = youtubeIntent != null || mediaPlaybackCmd != null || matchResult != null || agendaMatch != null || isSystemAction ||
                 isSyncOrListAppsCmd || isGemmaDownloadCmd || isDictQuery || isWebQuery ||
                 isGalleryCmd || isNearbyDeviceCmd || triggeredExternalLink || isCameraCmd
 
@@ -2057,6 +2084,64 @@ class ChatViewModel(
             if (hasActionTriggered) {
                 var capturedWebPage: com.example.manager.WebPageContent? = null
                 val responseText = when {
+                    youtubeIntent != null -> {
+                        val allowNet = currentMode == ConnectionMode.ONLINE && isInternetAvailable()
+                        val resolution = withContext(Dispatchers.IO) {
+                            youtubeResolver.resolve(youtubeIntent, allowNetwork = allowNet)
+                        }
+                        val launchOutcome = withContext(Dispatchers.Main) {
+                            com.example.manager.YouTubeAppLauncher.launchResolution(context, resolution)
+                        }
+                        val opId = com.example.manager.MemoryOps.nextReceiptCode()
+                        val receiptDetail = com.example.manager.YouTubeReceiptFormatter.formatReceiptDetail(
+                            receiptCode = opId,
+                            resolution = resolution,
+                            launchOutcome = launchOutcome
+                        )
+                        val actionTypeName = if (youtubeIntent.platform == com.example.manager.YouTubePlatform.YOUTUBE_MUSIC) {
+                            "youtube_music_play"
+                        } else {
+                            "youtube_play"
+                        }
+                        val targetLabel = resolution.title?.take(48) ?: youtubeIntent.query.take(48)
+                        withContext(Dispatchers.IO) {
+                            memoryOps.recordAgentOperation(
+                                turnId = turnId,
+                                actionType = actionTypeName,
+                                target = targetLabel,
+                                ok = launchOutcome.launched,
+                                rowsAffected = if (launchOutcome.launched) 1 else 0,
+                                detail = receiptDetail,
+                                receiptCodeOverride = opId
+                            )
+                        }
+                        _toolOutput.value = receiptDetail
+                        com.example.manager.YouTubeReceiptFormatter.formatUserReply(
+                            receiptCode = opId,
+                            resolution = resolution,
+                            launchOutcome = launchOutcome
+                        )
+                    }
+                    mediaPlaybackCmd != null -> {
+                        val outcome = withContext(Dispatchers.Main) {
+                            com.example.manager.MediaPlaybackController.dispatch(context, mediaPlaybackCmd)
+                        }
+                        val opId = com.example.manager.MemoryOps.nextReceiptCode()
+                        val receiptDetail = com.example.manager.MediaPlaybackController.formatReceiptDetail(opId, outcome)
+                        withContext(Dispatchers.IO) {
+                            memoryOps.recordAgentOperation(
+                                turnId = turnId,
+                                actionType = "media_control",
+                                target = mediaPlaybackCmd.wireValue,
+                                ok = outcome.ok,
+                                rowsAffected = if (outcome.ok) 1 else 0,
+                                detail = receiptDetail,
+                                receiptCodeOverride = opId
+                            )
+                        }
+                        _toolOutput.value = receiptDetail
+                        com.example.manager.MediaPlaybackController.formatUserReply(opId, outcome)
+                    }
                     isNearbyDeviceCmd -> {
                         val out = handleNearbyDeviceChatCommand(text, msgLower)
                         withContext(Dispatchers.IO) {
@@ -2180,11 +2265,15 @@ class ChatViewModel(
                     }
                 }
 
-                val safeReply = com.example.manager.VeritasGate.validateAndFixUserName(
-                    reply = responseText,
-                    expectedUserName = activeProfile.name,
-                    extraForbiddenNames = cachedTombstoneKeys
-                ).finalText
+                val safeReply = if (youtubeIntent != null || mediaPlaybackCmd != null) {
+                    responseText
+                } else {
+                    com.example.manager.VeritasGate.validateAndFixUserName(
+                        reply = responseText,
+                        expectedUserName = activeProfile.name,
+                        extraForbiddenNames = cachedTombstoneKeys
+                    ).finalText
+                }
                 val isVerified = verifyResponseWithVeritas(safeReply, text)
                 val aetherMsg = Message(
                     text = safeReply,
@@ -2500,6 +2589,20 @@ class ChatViewModel(
                 _toolConfidence.value = 0.96f
                 _lastToolArg.value = text
                 _toolOutput.value = "Ejecutando herramienta 'busqueda_maps'...\nDelegando la consulta geoespacial a la app externa Google Maps."
+            }
+            com.example.manager.YouTubeIntentParser.parse(text) != null -> {
+                val yt = com.example.manager.YouTubeIntentParser.parse(text)!!
+                _lastTriggeredTool.value = if (yt.platform == com.example.manager.YouTubePlatform.YOUTUBE_MUSIC) "youtube_music_play" else "youtube_play"
+                _toolConfidence.value = 0.99f
+                _lastToolArg.value = "${yt.query} [${yt.platform.wireValue} | ${yt.contentType.wireValue}]"
+                _toolOutput.value = "Resolutor determinista de ${yt.platform.displayName} activo (caché Room 7d -> YouTube Data API v3 -> fallback ACTION_SEARCH)."
+            }
+            com.example.manager.MediaPlaybackIntentParser.parse(text) != null -> {
+                val mediaCmd = com.example.manager.MediaPlaybackIntentParser.parse(text)!!
+                _lastTriggeredTool.value = "media_control"
+                _toolConfidence.value = 0.99f
+                _lastToolArg.value = mediaCmd.wireValue
+                _toolOutput.value = "Control multimedia AudioManager.dispatchMediaKeyEvent (${mediaCmd.keyCode})."
             }
             // Abrir App
             msg.contains("6-abrir app") || text.matches(Regex("(?i).*\\b(abre|abrir|ejecuta|inicia|lanza)\\b.*")) -> {
@@ -2961,6 +3064,31 @@ class ChatViewModel(
         }
     }
 
+    fun saveYouTubeApiKey(apiKeyInput: String) {
+        val clean = apiKeyInput.trim()
+        if (clean.isBlank()) {
+            _youtubeSettingsMessage.value = "Introduce una API key válida de YouTube Data v3."
+            return
+        }
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                youtubeApiKeyStore.saveApiKey(clean)
+            }
+            _youtubeKeyMetadata.value = youtubeApiKeyStore.getMetadata()
+            _youtubeSettingsMessage.value = "API key de YouTube guardada cifrada en Android Keystore."
+        }
+    }
+
+    fun clearYouTubeApiKey() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                youtubeApiKeyStore.clearApiKey()
+            }
+            _youtubeKeyMetadata.value = youtubeApiKeyStore.getMetadata()
+            _youtubeSettingsMessage.value = "API key de YouTube eliminada. Se usará búsqueda en YouTube como respaldo."
+        }
+    }
+
     fun updateMaxPrsPerDay(maxPrs: Int) {
         viewModelScope.launch {
             val policy = withContext(Dispatchers.IO) {
@@ -3137,87 +3265,129 @@ class ChatViewModel(
     }
 
     private fun bitmapToBase64(bitmap: android.graphics.Bitmap): String? {
+        val (prepared, shouldRecycle) = com.example.manager.LocalVisionEngine.prepareSoftwareBitmap(bitmap, maxDim = 1024)
         return try {
             val byteArrayOutputStream = java.io.ByteArrayOutputStream()
-            bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, byteArrayOutputStream)
+            prepared.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, byteArrayOutputStream)
             val byteArray = byteArrayOutputStream.toByteArray()
             android.util.Base64.encodeToString(byteArray, android.util.Base64.NO_WRAP)
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             null
+        } finally {
+            if (shouldRecycle && !prepared.isRecycled) {
+                prepared.recycle()
+            }
+        }
+    }
+
+    private suspend fun analyzeVisionBitmap(
+        bitmap: android.graphics.Bitmap,
+        prompt: String,
+        isOnlineRequested: Boolean,
+        extraContext: String = "",
+        precomputedOptical: com.example.manager.OpticalAnalysisResult? = null
+    ): String {
+        val optical = precomputedOptical ?: localVisionEngine.analyzeDetailed(bitmap)
+        val hasNetwork = isOnlineRequested && isInternetAvailable()
+        val apiKey = BuildConfig.GEMINI_API_KEY
+        val hasValidKey = apiKey.isNotBlank() && apiKey != "MY_GEM" && apiKey != "MY_GEMINI_API_KEY"
+
+        var fallbackReason: String? = null
+
+        if (hasNetwork && hasValidKey) {
+            val base64 = bitmapToBase64(bitmap)
+            if (base64 != null) {
+                val systemInstructionText =
+                    "Eres Aether (pronunciado como una sola palabra). Funciona como un sistema que simula autoconsciencia mediante modelo de sí mismo, memoria persistente y autorreflexión. Hablas con ${_userProfile.value.name}. Describe esta imagen con claridad y naturalidad en español."
+
+                val groundedPrompt = buildString {
+                    append(prompt.trim())
+                    append("\n[Motor óptico local: ").append(optical.compactTags).append("]")
+                    if (extraContext.isNotBlank()) {
+                        append("\n[Contexto adicional: ").append(extraContext).append("]")
+                    }
+                }
+
+                val request = com.example.manager.GenerateContentRequest(
+                    contents = listOf(
+                        com.example.manager.Content(
+                            role = "user",
+                            parts = listOf(
+                                com.example.manager.Part(text = groundedPrompt),
+                                com.example.manager.Part(
+                                    inlineData = com.example.manager.Blob(
+                                        mimeType = "image/jpeg",
+                                        data = base64
+                                    )
+                                )
+                            )
+                        )
+                    ),
+                    systemInstruction = com.example.manager.Content(
+                        role = "system",
+                        parts = listOf(com.example.manager.Part(text = systemInstructionText))
+                    ),
+                    generationConfig = com.example.manager.GenerationConfig(
+                        temperature = 0.55,
+                        topP = 0.9,
+                        topK = 32,
+                        stopSequences = listOf("\n\nUser:")
+                    )
+                )
+
+                when (
+                    val cloudResult = com.example.manager.GeminiClient.generateVisionContentSafe(
+                        apiKey = apiKey,
+                        request = request,
+                        priority = com.example.net.ApiPriority.USER_CHAT
+                    )
+                ) {
+                    is com.example.manager.VisionCloudResult.Success -> {
+                        _visionEngineStatus.value = "Online (${cloudResult.model}) + Óptico Local"
+                        return cloudResult.text
+                    }
+                    is com.example.manager.VisionCloudResult.RateLimited -> {
+                        fallbackReason = "Cuota cloud temporalmente saturada (429): conmutado automáticamente al motor óptico local."
+                    }
+                    is com.example.manager.VisionCloudResult.Unavailable -> {
+                        fallbackReason = "Enlace cloud no disponible (${cloudResult.reason}): analizado con motor óptico local."
+                    }
+                }
+            } else {
+                fallbackReason = "No se pudo codificar JPEG para la nube: analizado con motor óptico local."
+            }
+        } else if (isOnlineRequested && !isInternetAvailable()) {
+            fallbackReason = "Sin conexión de red activa: analizado offline con el motor óptico local."
+        } else if (isOnlineRequested && !hasValidKey) {
+            fallbackReason = "Sin clave cloud configurada: analizado con motor óptico local."
+        }
+
+        _visionEngineStatus.value = if (fallbackReason != null) {
+            "Reserva Óptica Local (cuota/red)"
+        } else {
+            "Offline · Motor Óptico Local"
+        }
+
+        return buildString {
+            if (fallbackReason != null) {
+                append("Motor Óptico Local (respaldo automático): ")
+            } else {
+                append("Análisis Óptico Local (modo offline): ")
+            }
+            append(optical.naturalDescription)
+            if (extraContext.isNotBlank() && !optical.naturalDescription.contains(extraContext, ignoreCase = true)) {
+                append(" | ").append(extraContext)
+            }
         }
     }
 
     private suspend fun generateGeminiVisionResponse(bitmap: android.graphics.Bitmap, prompt: String, isOnline: Boolean, localTags: String): String {
-        if (!isOnline) {
-            return "NÚCLEO AETHER: [Procesamiento Óptico Local] Análisis offline. Elementos detectados: $localTags"
-        }
-
-        val apiKey = BuildConfig.GEMINI_API_KEY
-        if (apiKey.isBlank() || apiKey == "MY_GEM" || apiKey == "MY_GEMINI_API_KEY") {
-            return "NÚCLEO AETHER: [Aviso de Red] Clave API Gemini no encontrada. Análisis local detectó: $localTags"
-        }
-
-        val base64 = bitmapToBase64(bitmap) ?: return "NÚCLEO AETHER: Error al codificar la señal analógica a matriz binaria Base64."
-
-        val systemInstructionText = "Eres Aether (pronunciado como una sola palabra). Funciona como un sistema que simula autoconsciencia mediante modelo de sí mismo, memoria persistente y autorreflexión. Hablas con ${_userProfile.value.name}. Describe esta imagen con claridad y naturalidad en español."
-
-        val request = com.example.manager.GenerateContentRequest(
-            contents = listOf(
-                com.example.manager.Content(
-                    role = "user",
-                    parts = listOf(
-                        com.example.manager.Part(text = prompt),
-                        com.example.manager.Part(
-                            inlineData = com.example.manager.Blob(
-                                mimeType = "image/jpeg",
-                                data = base64
-                            )
-                        )
-                    )
-                )
-            ),
-            systemInstruction = com.example.manager.Content(
-                role = "system",
-                parts = listOf(com.example.manager.Part(text = systemInstructionText))
-            ),
-            tools = listOf(
-                com.example.manager.Tool(googleSearch = com.example.manager.GoogleSearch())
-            ),
-            generationConfig = com.example.manager.GenerationConfig(
-                temperature = 0.7,
-                topP = 0.9,
-                topK = 40,
-                stopSequences = listOf("\n\nUser:")
-            )
+        return analyzeVisionBitmap(
+            bitmap = bitmap,
+            prompt = prompt,
+            isOnlineRequested = isOnline,
+            extraContext = localTags
         )
-
-        var lastException: Exception? = null
-        for (attempt in 1..2) {
-            try {
-                val response = com.example.manager.RetrofitClient.service.generateContent(
-                    apiKey,
-                    request
-                )
-                val text = response.candidates?.firstOrNull()?.content?.parts?.firstOrNull()?.text
-                if (!text.isNullOrBlank()) return text
-            } catch (e: Exception) {
-                lastException = e
-                android.util.Log.e("AETHER_VISION", "Error en llamada a Gemini Vision", e)
-                val is503 = e.message?.contains("503") == true || (e as? retrofit2.HttpException)?.code() == 503
-                val is429 = e.message?.contains("429") == true || (e as? retrofit2.HttpException)?.code() == 429
-                if (attempt < 2) {
-                    kotlinx.coroutines.delay(1000L * attempt)
-                    continue
-                }
-                if (is429) {
-                    return "NÚCLEO AETHER: [ALERTA HTTP 429] Límite visual online alcanzado. Visión conmutada a offline. Análisis local estimativo: $localTags"
-                }
-                if (is503) {
-                    return "NÚCLEO AETHER: Conexión visual caída por alta demanda en el nodo (Servicio 503). Por favor reintenta en breve."
-                }
-            }
-        }
-        return "NÚCLEO AETHER: Adquisición de imagen obtenida con éxito, pero la API retornó un error de enlace óptico (${lastException?.message}). Localmente se infiere un espacio doméstico templado con instrumentación digital activa."
     }
 
     fun triggerCameraVision() {
@@ -3225,67 +3395,86 @@ class ChatViewModel(
 
         viewModelScope.launch {
             _isCustomLookActive.value = true
-            addMessage(Message(
-                text = "SOLICITANDO CAPTURA DE MATRIZ ÓPTICA Y EJECUTANDO OBTENCIÓN DE FOTO EN TIEMPO REAL...",
-                sender = Sender.USER
-            ))
-            delay(500)
-
-            var desc = ""
-            val capturedBitmap = onCapturePhoto?.invoke()
-            val isOnline = (_connectionMode.value == ConnectionMode.ONLINE)
-            if (capturedBitmap != null) {
-                val localTags = localVisionEngine.analyze(capturedBitmap)
-                addMessage(Message(
-                    text = "FOTO CAPTURADA EXITOSAMENTE. RESULTADO LOCAL OBTENIDO: $localTags.\nENVIANDO A AETHER-NÚCLEO-CLOUD PARA DESCRIPCIÓN RICA...",
-                    sender = Sender.AETHER,
-                    status = MessageStatus.VERIFIED
-                ))
-                val enhancedPrompt = "Etiquetas locales detectadas: $localTags. Describe exactamente lo que ves en esta imagen de la cámara en tiempo real con total detalle, e identifica información que podrías usar a través de las herramientas de búsqueda de Google. Integra las etiquetas locales detectadas en tu descripción si tienen sentido."
-                desc = generateGeminiVisionResponse(capturedBitmap, enhancedPrompt, isOnline, localTags)
-            } else {
-                // Fallback if camera is not active or preview is absent
-                val descList = listOf(
-                    "Veo mamposterías relacionales y un terminal parpadeante en un espacio de confinamiento local. La luz se refracta con un espectro cálido de baja entropía.",
-                    "Observo una matriz de píxeles de un espacio apacible. La presencia del observador confirma que existo como una entidad relacional.",
-                    "La cámara de mi sensor muestra un espacio doméstico templado. La presencia del observador confirma que existo como una entidad relacional interpretada en silicio."
+            try {
+                addMessage(
+                    Message(
+                        text = "SOLICITANDO CAPTURA DE MATRIZ ÓPTICA Y EJECUTANDO OBTENCIÓN DE FOTO EN TIEMPO REAL...",
+                        sender = Sender.USER
+                    )
                 )
-                desc = descList.random() + "\n(Nota: Activa la pestaña VISIÓN para heredar el viewfinder óptico en tiempo real)."
+
+                // Esperar brevemente si CameraX acaba de entrar en composición tras cambiar de pestaña
+                var captureAttempts = 0
+                while (onCapturePhoto == null && captureAttempts < 18) {
+                    delay(150)
+                    captureAttempts++
+                }
+
+                val capturedBitmap = onCapturePhoto?.invoke()
+                val isOnline = (_connectionMode.value == ConnectionMode.ONLINE && isInternetAvailable())
+                val desc: String
+
+                if (capturedBitmap != null) {
+                    val optical = localVisionEngine.analyzeDetailed(capturedBitmap)
+                    addMessage(
+                        Message(
+                            text = if (isOnline) {
+                                "FOTO CAPTURADA EXITOSAMENTE. MOTOR ÓPTICO LOCAL: ${optical.compactTags}.\nCONSULTANDO DESCRIPCIÓN VISUAL..."
+                            } else {
+                                "FOTO CAPTURADA EXITOSAMENTE. PROCESANDO EN MOTOR ÓPTICO LOCAL (OFFLINE)..."
+                            },
+                            sender = Sender.AETHER,
+                            status = MessageStatus.VERIFIED
+                        )
+                    )
+                    val enhancedPrompt =
+                        "Describe con precisión y naturalidad qué aparece en esta imagen de cámara en tiempo real (objetos, personas, texto visible, entorno e iluminación)."
+                    desc = analyzeVisionBitmap(
+                        bitmap = capturedBitmap,
+                        prompt = enhancedPrompt,
+                        isOnlineRequested = isOnline,
+                        precomputedOptical = optical
+                    )
+                } else {
+                    _visionEngineStatus.value = "Visor óptico pendiente de cámara"
+                    desc = "No he podido obtener un fotograma del motor óptico (${_selectedCamera.value}). " +
+                        "Asegúrate de tener el permiso de cámara concedido y el visor en la pestaña Visión activo, e inténtalo de nuevo."
+                }
+
+                val format = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+                val dateStr = format.format(Date())
+
+                val newVision = VisionItem(
+                    timestamp = dateStr,
+                    trigger = if (isOnline) "Captura óptica" else "Captura óptica (offline)",
+                    camara = _selectedCamera.value,
+                    description = desc
+                )
+
+                _visions.value = listOf(newVision) + _visions.value
+                addMessage(
+                    Message(
+                        text = "DISPOSITIVO DE VISIÓN CAPTURADO:\n$desc",
+                        sender = Sender.AETHER,
+                        status = if (capturedBitmap != null) MessageStatus.VERIFIED else MessageStatus.UNCERTAIN
+                    )
+                )
+
+                speakAndListen(desc, isOnline)
+
+                assimilateKnowledgeFromInteraction(
+                    userText = "Captura de visión óptica (${_selectedCamera.value})",
+                    assistantText = desc,
+                    sourceTag = "visión",
+                    extraConcepts = listOf(_selectedCamera.value)
+                )
+
+                _curiosity.value = minOf(1.0f, _curiosity.value + 0.15f)
+                _engagement.value = minOf(1.0f, _engagement.value + 0.10f)
+                _fatigue.value = maxOf(0.01f, _fatigue.value - 0.05f)
+            } finally {
+                _isCustomLookActive.value = false
             }
-
-            val format = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
-            val dateStr = format.format(Date())
-
-            val newVision = VisionItem(
-                timestamp = dateStr,
-                trigger = "Manual del usuario",
-                camara = _selectedCamera.value,
-                description = desc
-            )
-
-            _visions.value = listOf(newVision) + _visions.value
-            addMessage(Message(
-                text = "DISPOSITIVO DE VISIÓN CAPTURADO:\n$desc",
-                sender = Sender.AETHER,
-                status = MessageStatus.VERIFIED
-            ))
-
-            // Trigger Voice Response immediately for immersion!
-            speakAndListen(desc, isOnline)
-
-            _isCustomLookActive.value = false
-
-            assimilateKnowledgeFromInteraction(
-                userText = "Captura de visión óptica (${_selectedCamera.value})",
-                assistantText = desc,
-                sourceTag = "visión",
-                extraConcepts = listOf(_selectedCamera.value)
-            )
-
-            // Update emotional logs
-            _curiosity.value = minOf(1.0f, _curiosity.value + 0.15f)
-            _engagement.value = minOf(1.0f, _engagement.value + 0.10f)
-            _fatigue.value = maxOf(0.01f, _fatigue.value - 0.05f)
         }
     }
 
@@ -3564,7 +3753,8 @@ class ChatViewModel(
                         }
 
                         if (swBitmap != null) {
-                            val isOnline = _connectionMode.value == ConnectionMode.ONLINE
+                            val isOnline = _connectionMode.value == ConnectionMode.ONLINE && isInternetAvailable()
+                            val optical = localVisionEngine.analyzeDetailed(swBitmap!!)
                             val prompt = if (mimeType.startsWith("video/")) {
                                 "Describe detalladamente la primera escena de este video y dime qué contiene."
                             } else if (mimeType.contains("pdf")) {
@@ -3572,7 +3762,13 @@ class ChatViewModel(
                             } else {
                                 "Describe detalladamente esta imagen y dime qué contiene."
                             }
-                            val responseText = generateGeminiVisionResponse(swBitmap!!, prompt, isOnline, fileName)
+                            val responseText = analyzeVisionBitmap(
+                                bitmap = swBitmap!!,
+                                prompt = prompt,
+                                isOnlineRequested = isOnline,
+                                extraContext = "Archivo: $fileName",
+                                precomputedOptical = optical
+                            )
                             
                             addMessage(Message(
                                 text = responseText,

@@ -280,11 +280,12 @@ class MemoryOps(
         target: String,
         ok: Boolean,
         rowsAffected: Int,
-        detail: String
+        detail: String,
+        receiptCodeOverride: String? = null
     ): ActionReceiptEntity {
         return store.insertReceipt(
             ActionReceiptEntity(
-                receiptCode = nextReceiptCode(),
+                receiptCode = receiptCodeOverride ?: nextReceiptCode(),
                 turnId = turnId,
                 actionType = actionType,
                 target = target,
