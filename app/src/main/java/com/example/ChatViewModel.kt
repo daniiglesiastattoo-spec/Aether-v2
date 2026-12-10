@@ -1806,25 +1806,9 @@ class ChatViewModel(
             return
         }
 
-        // Check for camera commands
-        val isCameraCmd = msgLower.contains("abre la camara") ||
-            msgLower.contains("abre la cámara") ||
-            msgLower.contains("saca una foto") ||
-            msgLower.contains("saca foto") ||
-            msgLower.contains("hacer foto") ||
-            msgLower.contains("tomar foto") ||
-            msgLower.contains("toma una foto") ||
-            msgLower.contains("abrir camara") ||
-            msgLower.contains("abrir cámara") ||
-            msgLower.contains("veo por la camara") ||
-            msgLower.contains("veo por la cámara") ||
-            msgLower.contains("que ves") ||
-            msgLower.contains("qué ves") ||
-            msgLower.contains("dime lo que ves") ||
-            msgLower.contains("que es lo que ve") ||
-            msgLower.contains("qué es lo que ve") ||
-            msgLower.contains("que estas viendo") ||
-            msgLower.contains("qué estás viendo")
+        // Check for camera commands ("mira ésto", "abre la cámara", "mira alrededor", "qué ves", etc.)
+        val cameraCommandMatch = com.example.manager.CameraCommandParser.parse(text)
+        val isCameraCmd = cameraCommandMatch != null
         if (isCameraCmd) {
             triggerCameraAction(text)
         }
@@ -1940,9 +1924,16 @@ class ChatViewModel(
             }
         }
 
-        // System Commands
+        // Physical Device Telemetry Queries (almacenamiento, RAM, batería, red, estado completo)
+        val deviceStatusQuery = if (youtubeIntent == null && !isNearbyDeviceCmd && !isCameraCmd && !isGalleryCmd) {
+            com.example.manager.DeviceStatusIntentParser.parse(text)
+        } else {
+            null
+        }
+
+        // System Hardware Actuation Commands
         var systemActionName: String? = null
-        if (youtubeIntent == null && !isNearbyDeviceCmd && !isCameraCmd && !isGalleryCmd) {
+        if (youtubeIntent == null && deviceStatusQuery == null && !isNearbyDeviceCmd && !isCameraCmd && !isGalleryCmd) {
             when {
                 msgLower.contains("volumen al máximo") || msgLower.contains("volumen al maximo") || msgLower.contains("sube el volumen") || msgLower.contains("subir volumen") || msgLower.contains("volumen a tope") -> {
                     triggerSystemAction("volume_max"); systemActionName = "volume_max"
@@ -1953,15 +1944,6 @@ class ChatViewModel(
                 msgLower.contains("haz vibrar") || msgLower.contains("vibra el teléfono") || msgLower.contains("activar vibración") || msgLower.contains("activar vibracion") -> {
                     triggerSystemAction("vibrate"); systemActionName = "vibrate"
                 }
-                msgLower.contains("almacenamiento") || msgLower.contains("espacio libre") || msgLower.contains("cuánto espacio") || msgLower.contains("cuanto espacio") -> {
-                    triggerSystemAction("storage_info"); systemActionName = "storage_info"
-                }
-                msgLower.contains("memoria ram") || msgLower.contains("cuánta ram") || msgLower.contains("cuanta ram") || msgLower.contains("memoria disponible") -> {
-                    triggerSystemAction("ram_info"); systemActionName = "ram_info"
-                }
-                msgLower.contains("estado del bluetooth") || msgLower.contains("tengo bluetooth") || msgLower.contains("bluetooth activo") -> {
-                    triggerSystemAction("bluetooth_status"); systemActionName = "bluetooth_status"
-                }
                 msgLower.contains("abrir ajustes") || msgLower.contains("abre ajustes") || msgLower.contains("abre configuración") || msgLower.contains("abre configuracion") || msgLower.contains("abre los ajustes") || msgLower.contains("ajustes del sistema") -> {
                     triggerSystemAction("open_settings"); systemActionName = "open_settings"
                 }
@@ -1969,18 +1951,9 @@ class ChatViewModel(
                     val act = if (msgLower.contains("apaga") || msgLower.contains("desactiva")) "flashlight_off" else "flashlight_on"
                     triggerSystemAction(act); systemActionName = act
                 }
-                msgLower.contains("bateria") || msgLower.contains("batería") || msgLower.contains("nivel de carga") -> {
-                    triggerSystemAction("battery_status"); systemActionName = "battery_status"
-                }
-                msgLower.contains("información del sistema") || msgLower.contains("informacion del sistema") || msgLower.contains("estado del sistema") || msgLower.contains("diagnostico del sistema") || msgLower.contains("diagnóstico del sistema") || msgLower.contains("7-jarvis") -> {
-                    triggerSystemAction("system_info"); systemActionName = "system_info"
-                }
-                msgLower.contains("estado del wifi") || msgLower.contains("estado de la red") || msgLower.contains("tengo wifi") || msgLower.contains("tengo conexión") || msgLower.contains("tengo conexion") -> {
-                    triggerSystemAction("network_status"); systemActionName = "network_status"
-                }
             }
         }
-        val isSystemAction = systemActionName != null
+        val isSystemAction = systemActionName != null || deviceStatusQuery != null
 
         // Universal App Opening Trigger
         val openAppRegex = Regex("(?i)\\b(abre|abrir|ejecuta|ejecutar|inicia|iniciar|lanza|lanzar|entra\\s+en|entra\\s+a|entrar\\s+en|entrar\\s+a)\\b\\s+(?:la\\s+app\\s+(?:de\\s+)?|la\\s+aplicacion\\s+(?:de\\s+)?|la\\s+aplicación\\s+(?:de\\s+)?|el\\s+programa\\s+|los\\s+|las\\s+|el\\s+|la\\s+)?([a-zA-Z0-9áéíóúñÁÉÍÓÚÑ._\\s-]+)")
@@ -2242,6 +2215,30 @@ class ChatViewModel(
                         }
                         "He preparado el evento en tu aplicación de calendario (${receipt.receiptCode})."
                     }
+                    deviceStatusQuery != null -> {
+                        val snapshot = withContext(Dispatchers.IO) {
+                            com.example.manager.DeviceTelemetryManager.readSnapshot(context)
+                        }
+                        val opId = com.example.manager.MemoryOps.nextReceiptCode()
+                        val report = com.example.manager.DeviceTelemetryManager.formatReport(
+                            s = snapshot,
+                            queryType = deviceStatusQuery,
+                            receiptCode = opId
+                        )
+                        withContext(Dispatchers.IO) {
+                            memoryOps.recordAgentOperation(
+                                turnId = turnId,
+                                actionType = deviceStatusQuery.wireValue,
+                                target = deviceStatusQuery.label,
+                                ok = true,
+                                rowsAffected = 1,
+                                detail = report.replace("\n", " | ").take(240),
+                                receiptCodeOverride = opId
+                            )
+                        }
+                        _toolOutput.value = report
+                        report
+                    }
                     isSystemAction -> {
                         val receipt = withContext(Dispatchers.IO) {
                             memoryOps.recordAgentOperation(turnId, "system_action", systemActionName ?: "system", true, 1, "Acción de sistema '$systemActionName' enviada.")
@@ -2249,10 +2246,22 @@ class ChatViewModel(
                         "Acción del sistema ejecutada: ${systemActionName} (${receipt.receiptCode})."
                     }
                     isCameraCmd -> {
+                        val isExternalApp = cameraCommandMatch?.intent == com.example.manager.CameraCommandIntent.OPEN_EXTERNAL_CAMERA_APP
                         val receipt = withContext(Dispatchers.IO) {
-                            memoryOps.recordAgentOperation(turnId, "camera_trigger", "Vision", true, 1, "Activación de cámara solicitada.")
+                            memoryOps.recordAgentOperation(
+                                turnId = turnId,
+                                actionType = if (isExternalApp) "camera_external" else "camera_trigger",
+                                target = if (isExternalApp) "Cámara del sistema" else "Visor óptico AETHER",
+                                ok = true,
+                                rowsAffected = 1,
+                                detail = if (isExternalApp) "Aplicación de cámara nativa solicitada." else "Visor óptico abierto para captura y descripción."
+                            )
                         }
-                        "Abriendo cámara / visor óptico (${receipt.receiptCode})."
+                        if (isExternalApp) {
+                            "Abriendo la aplicación de cámara del dispositivo (${receipt.receiptCode})."
+                        } else {
+                            "Abriendo el visor de cámara y capturando la escena (${receipt.receiptCode})..."
+                        }
                     }
                     triggeredExternalLink -> {
                         val receipt = withContext(Dispatchers.IO) {
@@ -2265,7 +2274,7 @@ class ChatViewModel(
                     }
                 }
 
-                val safeReply = if (youtubeIntent != null || mediaPlaybackCmd != null) {
+                val safeReply = if (youtubeIntent != null || mediaPlaybackCmd != null || deviceStatusQuery != null) {
                     responseText
                 } else {
                     com.example.manager.VeritasGate.validateAndFixUserName(
@@ -2274,7 +2283,11 @@ class ChatViewModel(
                         extraForbiddenNames = cachedTombstoneKeys
                     ).finalText
                 }
-                val isVerified = verifyResponseWithVeritas(safeReply, text)
+                val isVerified = if (deviceStatusQuery != null || isCameraCmd) {
+                    MessageStatus.VERIFIED
+                } else {
+                    verifyResponseWithVeritas(safeReply, text)
+                }
                 val aetherMsg = Message(
                     text = safeReply,
                     sender = Sender.AETHER,
@@ -2288,6 +2301,8 @@ class ChatViewModel(
                 val actionSourceTag = when {
                     isNearbyDeviceCmd -> "dispositivos"
                     isGalleryCmd -> "galería"
+                    deviceStatusQuery != null -> "telemetría"
+                    isCameraCmd -> "visión"
                     isWebQuery -> "web"
                     isDictQuery -> "diccionario"
                     else -> "conversacion"
@@ -2295,6 +2310,7 @@ class ChatViewModel(
                 val actionExtraConcepts = when {
                     isNearbyDeviceCmd -> NearbyDevicesManager.devices.value.take(3).map { it.name }
                     isGalleryCmd -> _galleryItems.value.take(2).map { it.folderName }
+                    deviceStatusQuery != null -> listOf(deviceStatusQuery.label)
                     capturedWebPage?.isSuccess == true -> listOf(capturedWebPage.title.take(36)) + capturedWebPage.keyPoints.take(2).map { it.take(30) }
                     isDictQuery -> listOfNotNull(dictTargetWord)
                     !targetAppName.isNullOrBlank() -> listOf(targetAppName)
@@ -2307,7 +2323,10 @@ class ChatViewModel(
                     extraConcepts = actionExtraConcepts
                 )
                 triggerDeepReflexionAsync()
-                speakAndListen(safeReply, currentMode == ConnectionMode.ONLINE)
+                val deferTtsToVisionCapture = isCameraCmd && cameraCommandMatch?.intent == com.example.manager.CameraCommandIntent.OPEN_AND_DESCRIBE
+                if (!deferTtsToVisionCapture) {
+                    speakAndListen(safeReply, currentMode == ConnectionMode.ONLINE)
+                }
             } else if (com.example.manager.VeritasGate.isExplicitActionRequest(text)) {
                 // F2 / T3: Petición explícita de acción inexistente -> responder que no puede, cero frases falsas de "hecho"
                 val rejected = withContext(Dispatchers.IO) {
@@ -2604,6 +2623,28 @@ class ChatViewModel(
                 _lastToolArg.value = mediaCmd.wireValue
                 _toolOutput.value = "Control multimedia AudioManager.dispatchMediaKeyEvent (${mediaCmd.keyCode})."
             }
+            com.example.manager.CameraCommandParser.parse(text) != null -> {
+                val camIntent = com.example.manager.CameraCommandParser.parse(text)!!
+                _lastTriggeredTool.value = if (camIntent.intent == com.example.manager.CameraCommandIntent.OPEN_EXTERNAL_CAMERA_APP) {
+                    "camara_nativa"
+                } else {
+                    "vision_camara_chat"
+                }
+                _toolConfidence.value = 0.99f
+                _lastToolArg.value = text
+                _toolOutput.value = if (camIntent.intent == com.example.manager.CameraCommandIntent.OPEN_EXTERNAL_CAMERA_APP) {
+                    "Lanzando aplicación de cámara del sistema."
+                } else {
+                    "Abriendo visor CameraX y analizando la escena en tiempo real (Online Gemini / Motor Óptico Local)."
+                }
+            }
+            com.example.manager.DeviceStatusIntentParser.parse(text) != null -> {
+                val q = com.example.manager.DeviceStatusIntentParser.parse(text)!!
+                _lastTriggeredTool.value = "telemetria_dispositivo"
+                _toolConfidence.value = 0.99f
+                _lastToolArg.value = q.label
+                _toolOutput.value = "Leyendo sensores físicos reales del dispositivo (${q.label}) via DeviceTelemetryManager."
+            }
             // Abrir App
             msg.contains("6-abrir app") || text.matches(Regex("(?i).*\\b(abre|abrir|ejecuta|inicia|lanza)\\b.*")) -> {
                 _lastTriggeredTool.value = "abrir_app"
@@ -2622,7 +2663,7 @@ class ChatViewModel(
                 _toolOutput.value = "Herramienta 'descargar_gemma3' preparada."
             }
             // JARVIS System
-            msg.contains("7-jarvis") || msg.contains("linterna") || msg.contains("enciende la luz") || msg.contains("bateria") || msg.contains("batería") || msg.contains("estado del sistema") || msg.contains("estado del wifi") || msg.contains("volumen") || msg.contains("vibrar") || msg.contains("almacenamiento") || msg.contains("memoria ram") || msg.contains("cuánta ram") || msg.contains("bluetooth") || msg.contains("ajustes") -> {
+            msg.contains("7-jarvis") || msg.contains("linterna") || msg.contains("enciende la luz") || msg.contains("volumen") || msg.contains("vibrar") || msg.contains("ajustes") -> {
                 _lastTriggeredTool.value = "jarvis_system_controller"
                 _toolConfidence.value = 0.99f
                 _lastToolArg.value = text
@@ -3390,7 +3431,7 @@ class ChatViewModel(
         )
     }
 
-    fun triggerCameraVision() {
+    fun triggerCameraVision(customPrompt: String? = null) {
         if (_isCustomLookActive.value) return
 
         viewModelScope.launch {
@@ -3403,9 +3444,9 @@ class ChatViewModel(
                     )
                 )
 
-                // Esperar brevemente si CameraX acaba de entrar en composición tras cambiar de pestaña
+                // Esperar a que CameraX entre en composición y estabilice exposición tras abrir el visor
                 var captureAttempts = 0
-                while (onCapturePhoto == null && captureAttempts < 18) {
+                while (onCapturePhoto == null && captureAttempts < 25) {
                     delay(150)
                     captureAttempts++
                 }
@@ -3427,8 +3468,8 @@ class ChatViewModel(
                             status = MessageStatus.VERIFIED
                         )
                     )
-                    val enhancedPrompt =
-                        "Describe con precisión y naturalidad qué aparece en esta imagen de cámara en tiempo real (objetos, personas, texto visible, entorno e iluminación)."
+                    val enhancedPrompt = customPrompt?.takeIf { it.isNotBlank() }
+                        ?: "Describe con precisión y naturalidad qué aparece en esta imagen de cámara en tiempo real (objetos, personas, texto visible, entorno e iluminación)."
                     desc = analyzeVisionBitmap(
                         bitmap = capturedBitmap,
                         prompt = enhancedPrompt,
@@ -4041,18 +4082,15 @@ class ChatViewModel(
         val recentHistory = buildRecentDialogueHistory(prompt, limit = runtimeCfg.maxHistoryTurns)
         val snapshot = buildSelfSnapshot()
 
+        val deviceTelemetrySummary = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            com.example.manager.DeviceTelemetryManager.readCompactSummary(context)
+        }
+
         if (mode == ConnectionMode.LOCAL) {
             val lowerPrompt = prompt.lowercase().trim()
 
             // Comprobación explícita de cámara (evitar falsos positivos cuando se habla de "foto" en charla normal)
-            val isExplicitCameraIntent = lowerPrompt.contains("abre la camara") ||
-                lowerPrompt.contains("abre la cámara") ||
-                lowerPrompt.contains("abrir camara") ||
-                lowerPrompt.contains("abrir cámara") ||
-                lowerPrompt.contains("saca una foto") ||
-                lowerPrompt.contains("toma una foto") ||
-                lowerPrompt.contains("qué ves") ||
-                lowerPrompt.contains("que ves")
+            val isExplicitCameraIntent = com.example.manager.CameraCommandParser.parse(prompt) != null
             if (isExplicitCameraIntent) {
                 return "No puedo abrir la cámara desde aquí si no se lanzó el sensor."
             }
@@ -4076,6 +4114,7 @@ class ChatViewModel(
                 activeRules = activeRules,
                 veritasContext = veritasContext,
                 worldModelSummary = worldModelState,
+                extraContext = deviceTelemetrySummary,
                 runtimePromptOverride = runtimePromptOverride
             )
 
@@ -4129,7 +4168,7 @@ class ChatViewModel(
         val aetherCoreContext = com.example.core.AetherCoreService.contextoParaPrompt()
         val deviceAppsContext = com.example.manager.DeviceAppManager.getPromptAppsSummary()
         val extraOnline = buildString {
-            append("[TELEMETRÍA DE SISTEMA]\n$aetherCoreContext\n$deviceAppsContext")
+            append("[TELEMETRÍA DE SISTEMA]\n$deviceTelemetrySummary\n$aetherCoreContext\n$deviceAppsContext")
             if (pendingProposals.isNotBlank()) append("\n\n$pendingProposals")
         }
 

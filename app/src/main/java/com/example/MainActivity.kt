@@ -278,6 +278,8 @@ fun AetherCameraPreview(
                 preview,
                 imageCapture
             )
+            // Dejar estabilizar exposición/enfoque al abrir el sensor desde el chat
+            kotlinx.coroutines.delay(450)
             isCameraBound = true
         } catch (e: Exception) {
             isCameraBound = false
@@ -290,7 +292,7 @@ fun AetherCameraPreview(
         viewModel.onCapturePhoto = captureBlock@{
             // Esperar brevemente si el enlace CameraX aún está terminando
             var waitCount = 0
-            while (!isCameraBound && waitCount < 16) {
+            while (!isCameraBound && waitCount < 25) {
                 kotlinx.coroutines.delay(120)
                 waitCount++
             }
@@ -473,15 +475,18 @@ fun AetherAppScreen(viewModel: ChatViewModel) {
     }
 
     var pendingVisionAnalysisAfterPermission by remember { mutableStateOf(false) }
+    var pendingVisionPromptAfterPermission by remember { mutableStateOf<String?>(null) }
 
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { isGranted: Boolean ->
         val runVision = pendingVisionAnalysisAfterPermission
+        val visionPrompt = pendingVisionPromptAfterPermission
         pendingVisionAnalysisAfterPermission = false
+        pendingVisionPromptAfterPermission = null
         if (isGranted) {
             if (runVision) {
-                viewModel.triggerCameraVision()
+                viewModel.triggerCameraVision(customPrompt = visionPrompt)
             } else {
                 launchPhysicalCamera(context)
             }
@@ -638,25 +643,26 @@ fun AetherAppScreen(viewModel: ChatViewModel) {
 
     LaunchedEffect(cameraActionTrigger) {
         cameraActionTrigger?.let { prompt ->
-            viewModel.selectTab(AetherTab.VISION)
-            val p = prompt.lowercase()
-            val wantsOpticalAnalysis = p.contains("ves") || p.contains("visor") || p.contains("foto") ||
-                p.contains("viendo") || p.contains(" ve") || p.contains("veo") ||
-                p.contains("mira") || p.contains("analiza")
+            val parsedCamera = com.example.manager.CameraCommandParser.parse(prompt)
+            val wantsOpticalAnalysis = parsedCamera?.intent != com.example.manager.CameraCommandIntent.OPEN_EXTERNAL_CAMERA_APP
+            if (wantsOpticalAnalysis) {
+                viewModel.selectTab(AetherTab.VISION)
+            }
 
             if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
                 if (wantsOpticalAnalysis) {
                     var waitSteps = 0
-                    while (viewModel.onCapturePhoto == null && waitSteps < 16) {
+                    while (viewModel.onCapturePhoto == null && waitSteps < 24) {
                         kotlinx.coroutines.delay(150)
                         waitSteps++
                     }
-                    viewModel.triggerCameraVision()
+                    viewModel.triggerCameraVision(customPrompt = parsedCamera?.visionFocusPrompt)
                 } else {
                     launchPhysicalCamera(context)
                 }
             } else {
                 pendingVisionAnalysisAfterPermission = wantsOpticalAnalysis
+                pendingVisionPromptAfterPermission = parsedCamera?.visionFocusPrompt
                 cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
             }
             viewModel.clearCameraActionTrigger()

@@ -159,6 +159,13 @@ object PromptBuilder {
                 if (compactVeritas.isNotBlank()) {
                     append("[VERITAS] $compactVeritas\n")
                 }
+                val compactHardware = extraContext.lineSequence()
+                    .firstOrNull { it.startsWith("Dispositivo físico:") }
+                    ?.take(210)
+                    .orEmpty()
+                if (compactHardware.isNotBlank()) {
+                    append("[TELEMETRÍA] $compactHardware\n")
+                }
                 append("[ESTILO] Español natural, cotidiano, breve y directo. Sin tecnicismos ni muletillas. Si no puedes ejecutar una acción, dilo sin inventar resultados.")
             }.trim().take(1500)
         }

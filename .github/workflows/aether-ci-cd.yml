@@ -103,7 +103,7 @@ jobs:
       - name: Compute strictly monotonic versionCode
         id: version
         run: |
-          BASE_FLOOR=179
+          BASE_FLOOR=180
           MONO_CODE=$((BASE_FLOOR + GITHUB_RUN_NUMBER))
           if [ "$MONO_CODE" -le "$BASE_FLOOR" ]; then
             echo "Error: versionCode ($MONO_CODE) no supera el suelo base ($BASE_FLOOR)." >&2
