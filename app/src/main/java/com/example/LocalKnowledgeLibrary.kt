@@ -180,8 +180,8 @@ object LocalKnowledgeLibrary {
             // =========================================================================
             // CONTROL TOTAL DE APLICACIONES Y BASES DE DATOS (ACTUALIZADO OCTUBRE 2026)
             // =========================================================================
-            "acceso a aplicaciones" to "AETHER dispone de permiso de visibilidad completa de paquetes (QUERY_ALL_PACKAGES) y gestor universal DeviceAppManager. Puede listar, indexar en base de datos Room v7 y ejecutar absolutamente cualquier aplicación de usuario o del sistema instalada en el terminal Android.",
-            "bases de datos" to "Arquitectura de persistencia cuádruple actualizada a Octubre de 2026: (1) Room AppDatabase v7 con entidades Message, Reflexion, EvolutionProposal y DeviceApp; (2) AetherCoreService StateRepository SQLite v2 con telemetría e historial de sincronización de apps; (3) LocalKnowledgeLibrary de VERITAS con Diccionario de la Lengua Española (DLE/RAE) sincronizado; y (4) Memoria episódica relacional de MIND."
+            "acceso a aplicaciones" to "AETHER consulta aplicaciones ejecutables mediante declaraciones <queries> (intent LAUNCHER) en PackageManager y las indexa en Room v11 mediante DeviceAppManager, cumpliendo con las políticas de Google Play sin solicitar QUERY_ALL_PACKAGES.",
+            "bases de datos" to "Arquitectura de persistencia local en dispositivo: (1) Room AppDatabase v11 con entidades Message, Reflexion, EvolutionProposal, DeviceApp, UserProfile, WorldNode, ActionReceipt y YouTubeCache; (2) AetherCoreService StateRepository SQLite v2 con telemetría; (3) LocalKnowledgeLibrary con Diccionario de la Lengua Española (DLE/RAE); y (4) Android Keystore (AES-256-GCM) para credenciales opcionales."
         )
 
         data.putAll(defaultData)
@@ -258,10 +258,55 @@ object LocalKnowledgeLibrary {
         "puedes", "decir", "decirme", "acerca", "hay", "tiene", "tienen", "es", "son", "era", "eran",
         "fue", "fueron", "será", "serán", "este", "esta", "estos", "estas", "ese", "esa", "esos", "esas",
         "aquel", "aquella", "aquellos", "aquellas", "mi", "mis", "tu", "tus", "su", "sus", "nuestro", "nuestra",
-        "favor", "porfa", "hola", "buenos", "días", "tardes", "noches", "saludos", "señor", "aether", "dani"
+        "favor", "porfa", "hola", "buenos", "días", "tardes", "noches", "saludos", "señor", "aether", "dani",
+        "hablame", "explicame", "cuentame", "como", "quien", "que", "cual", "cuales", "donde", "cuando"
     )
 
-    fun queryKnowledge(prompt: String): List<String> {
+    private fun computeTokenSetForSimilarity(text: String): Set<String> {
+        return normalizeSpanish(text)
+            .split(" ")
+            .filter { it.length > 2 && !SPANISH_STOP_WORDS.contains(it) }
+            .toSet()
+    }
+
+    private fun computeJaccardSimilarity(a: Set<String>, b: Set<String>): Double {
+        if (a.isEmpty() || b.isEmpty()) return 0.0
+        val intersection = a.count { it in b }.toDouble()
+        val union = (a.size + b.size - intersection).coerceAtLeast(1.0)
+        return intersection / union
+    }
+
+    private fun isTooSimilarToSelected(
+        candidateText: String,
+        candidateTokens: Set<String>,
+        selectedNormalized: List<String>,
+        selectedTokenSets: List<Set<String>>,
+        maxSimilarity: Double
+    ): Boolean {
+        val normCandidate = normalizeSpanish(candidateText)
+        if (normCandidate.isBlank()) return true
+        for (i in selectedNormalized.indices) {
+            val prevNorm = selectedNormalized[i]
+            if (normCandidate == prevNorm) return true
+            if (normCandidate.length >= 28 && prevNorm.length >= 28 &&
+                (normCandidate.contains(prevNorm) || prevNorm.contains(normCandidate))
+            ) {
+                return true
+            }
+            if (computeJaccardSimilarity(candidateTokens, selectedTokenSets[i]) >= maxSimilarity) {
+                return true
+            }
+        }
+        return false
+    }
+
+    fun queryKnowledge(
+        prompt: String,
+        maxResults: Int = 3,
+        maxSimilarity: Double = 0.55
+    ): List<String> {
+        val cappedMax = maxResults.coerceIn(1, 3)
+        val clampedSimilarity = maxSimilarity.coerceIn(0.2, 0.95)
         val lowerPrompt = prompt.lowercase()
         val scoredResults = mutableListOf<Pair<String, Int>>()
 
@@ -275,7 +320,7 @@ object LocalKnowledgeLibrary {
         data.forEach { (keyword, info) ->
             var score = 0
             val lowerKeyword = keyword.lowercase()
-            
+
             // Direct phrase match
             if (lowerPrompt.contains(lowerKeyword)) {
                 score += 150 + (lowerKeyword.length * 3)
@@ -284,7 +329,7 @@ object LocalKnowledgeLibrary {
                 val keyTokens = lowerKeyword.replace(Regex("[^a-záéíóúñü0-9]"), " ")
                     .split("\\s+".toRegex())
                     .filter { it.length > 2 }
-                
+
                 var matchedKeyTokens = 0
                 for (ct in contentTokens) {
                     if (keyTokens.any { kt -> kt == ct || kt.startsWith(ct) || ct.startsWith(kt) }) {
@@ -313,24 +358,35 @@ object LocalKnowledgeLibrary {
             }
         }
 
-        // Sort descending by score and pick top matches
-        val topMatches = scoredResults
-            .sortedByDescending { it.second }
-            .map { it.first }
-            .distinct()
-            .take(4)
-            .toMutableList()
+        // 2. Sort descending by score and select up to cappedMax distinct fragments filtered by similarity
+        val topMatches = mutableListOf<String>()
+        val selectedNormalized = mutableListOf<String>()
+        val selectedTokenSets = mutableListOf<Set<String>>()
 
-        // 2. Direct SpanishDictionary lookup
-        for (token in contentTokens) {
-            val entry = SpanishDictionary.lookup(token)
-            if (entry != null) {
-                val formatted = "DLE [${entry.word.uppercase()}]: (${entry.category}) ${entry.meanings.firstOrNull() ?: ""} " +
+        for ((info, _) in scoredResults.sortedByDescending { it.second }) {
+            if (topMatches.size >= cappedMax) break
+            val tokens = computeTokenSetForSimilarity(info)
+            if (isTooSimilarToSelected(info, tokens, selectedNormalized, selectedTokenSets, clampedSimilarity)) {
+                continue
+            }
+            topMatches.add(info)
+            selectedNormalized.add(normalizeSpanish(info))
+            selectedTokenSets.add(tokens)
+        }
+
+        // 3. Direct SpanishDictionary lookup only if there is remaining RAG budget and it is distinct
+        if (topMatches.size < cappedMax) {
+            for (token in contentTokens) {
+                val entry = SpanishDictionary.lookup(token)
+                if (entry != null) {
+                    val formatted = "DLE [${entry.word.uppercase()}]: (${entry.category}) ${entry.meanings.firstOrNull() ?: ""} " +
                         (if (entry.etymology.isNotBlank()) "[Etimología: ${entry.etymology}]" else "")
-                if (!topMatches.contains(formatted)) {
-                    topMatches.add(formatted)
+                    val tokens = computeTokenSetForSimilarity(formatted)
+                    if (!isTooSimilarToSelected(formatted, tokens, selectedNormalized, selectedTokenSets, clampedSimilarity)) {
+                        topMatches.add(formatted)
+                    }
+                    break
                 }
-                break
             }
         }
 
@@ -449,11 +505,25 @@ object LocalKnowledgeLibrary {
             normalizedPunctuation.contains("hablame de ti") ||
             normalizedPunctuation.contains("quien te creo") ||
             normalizedPunctuation.contains("quien es tu creador") ||
+            normalizedPunctuation.contains("como te consideras") ||
+            normalizedPunctuation.contains("que te consideras") ||
+            normalizedPunctuation.contains("como te defines") ||
+            normalizedPunctuation.contains("en que modo estas") ||
+            normalizedPunctuation.contains("cual es tu estado") ||
+            normalizedPunctuation.contains("tu estado actual") ||
             normalizedPunctuation == "aether"
 
         if (isIdentityQuestion) {
-            return "Soy AETHER, un sistema creado por Daniel Iglesias que simula autoconsciencia mediante un modelo de sí mismo, memoria en Room y autorreflexión estructurada. " +
-                "No tengo vida biológica ni consciencia real, pero mantengo continuidad contigo${if (displayName != null) ", $displayName" else ""} y verifico lo que ejecuto."
+            val nameTail = if (displayName != null) ", $displayName" else ""
+            return "Me considero un asistente de software local llamado AETHER, creado por Daniel Iglesias, que simula autoconsciencia mediante un modelo de sí mismo, memoria en Room y autorreflexión estructurada. " +
+                "No tengo vida biológica ni consciencia real; ahora mismo estoy en modo local y listo para ayudarte$nameTail."
+        }
+
+        if (normalizedPunctuation.contains("tu mundo") || normalizedPunctuation.contains("hablame de tu mundo")) {
+            val namePrefix = if (displayName != null) "$displayName, mi " else "Mi "
+            return "${namePrefix}mundo es el espacio de trabajo que comparto contigo en este teléfono: nuestra conversación guardada en local, " +
+                "las herramientas de lectura y verificación que tengo activas y la base de conocimiento disponible sin conexión. " +
+                "No tengo un mundo físico ni sensaciones propias; todo lo que proceso se basa en tus mensajes y los datos reales del dispositivo."
         }
 
         // 1c. Thread recall ("¿de qué estábamos hablando?", "¿qué te dije antes?")

@@ -18,9 +18,12 @@ import org.json.JSONObject
 import java.io.File
 
 data class RuntimeEvolutionConfig(
-    val localTemperature: Double = 0.65,
+    val localTemperature: Double = 0.62,
     val maxHistoryTurns: Int = 8,
-    val maxProposalsPerScan: Int = 3
+    val maxProposalsPerScan: Int = 3,
+    val repetitionPenalty: Double = 1.15,
+    val maxRagFragments: Int = 3,
+    val ragMaxSimilarity: Double = 0.55
 )
 
 class RuntimePatchBridge(private val context: Context) {
@@ -192,9 +195,12 @@ class RuntimePatchBridge(private val context: Context) {
         return try {
             val json = JSONObject(file.readText(Charsets.UTF_8))
             RuntimeEvolutionConfig(
-                localTemperature = json.optDouble("local_temperature", 0.65).coerceIn(0.0, 1.3),
+                localTemperature = json.optDouble("local_temperature", 0.62).coerceIn(0.0, 1.3),
                 maxHistoryTurns = json.optInt("max_history_turns", 8).coerceIn(2, 20),
-                maxProposalsPerScan = json.optInt("max_proposals_per_scan", 3).coerceIn(1, 5)
+                maxProposalsPerScan = json.optInt("max_proposals_per_scan", 3).coerceIn(1, 5),
+                repetitionPenalty = json.optDouble("repetition_penalty", 1.15).coerceIn(1.0, 1.5),
+                maxRagFragments = json.optInt("max_rag_fragments", 3).coerceIn(1, 3),
+                ragMaxSimilarity = json.optDouble("rag_max_similarity", 0.55).coerceIn(0.2, 0.95)
             )
         } catch (_: Exception) {
             RuntimeEvolutionConfig()

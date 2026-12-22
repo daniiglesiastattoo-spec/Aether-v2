@@ -16,6 +16,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import android.Manifest
 import android.content.pm.PackageManager
@@ -86,6 +87,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.manager.NearbyDevicesManager
 import com.example.manager.PythonBridgeManagerImpl
@@ -94,7 +97,9 @@ import com.example.manager.VoiceManagerImpl
 import com.example.model.*
 import com.example.ui.NearbyDevicesTabContent
 import com.example.ui.theme.*
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.*
 import kotlin.math.cos
@@ -154,11 +159,25 @@ class MainActivity : ComponentActivity() {
             pythonBridgeManager = pythonBridgeManager,
             repository = messageRepository
         )
+        activeChatViewModel = viewModel
 
         setContent {
             MyApplicationTheme {
                 AetherAppScreen(viewModel = viewModel)
             }
+        }
+        if (intent?.getBooleanExtra(com.example.accessibility.AetherScreenAccessibilityService.EXTRA_OPEN_SCREEN_ANALYSIS, false) == true) {
+            viewModel.processPendingScreenCapture()
+        }
+    }
+
+    private var activeChatViewModel: ChatViewModel? = null
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(com.example.accessibility.AetherScreenAccessibilityService.EXTRA_OPEN_SCREEN_ANALYSIS, false)) {
+            activeChatViewModel?.processPendingScreenCapture()
         }
     }
 }
@@ -416,28 +435,53 @@ fun AetherAppScreen(viewModel: ChatViewModel) {
         contract = ActivityResultContracts.GetContent()
     ) { uri: android.net.Uri? ->
         uri?.let {
-            var fileName = "archivo_desconocido"
-            if (it.scheme == "content") {
-                context.contentResolver.query(it, null, null, null, null)?.use { cursor ->
-                    if (cursor.moveToFirst()) {
-                        val idx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
-                        if (idx != -1) fileName = cursor.getString(idx)
-                    }
-                }
+            val fileName = com.example.manager.MediaAttachmentProcessor.resolveDisplayName(context, it)
+            val promptToUse = textInput.trim().takeIf { q -> q.isNotEmpty() }
+            if (promptToUse != null) {
+                textInput = ""
             }
-            if (fileName == "archivo_desconocido") {
-                fileName = it.path?.substringAfterLast('/') ?: "archivo"
+            viewModel.handleRealFileAttachment(fileName, it, context, customPrompt = promptToUse)
+        }
+    }
+
+    val visualMediaPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: android.net.Uri? ->
+        uri?.let {
+            val fileName = com.example.manager.MediaAttachmentProcessor.resolveDisplayName(context, it)
+            val promptToUse = textInput.trim().takeIf { q -> q.isNotEmpty() }
+            if (promptToUse != null) {
+                textInput = ""
             }
-            viewModel.handleRealFileAttachment(fileName, it, context)
+            viewModel.handleRealFileAttachment(fileName, it, context, customPrompt = promptToUse)
         }
     }
 
     val cameraActionTrigger by viewModel.cameraActionTrigger.collectAsStateWithLifecycle()
+    val mediaPickerTrigger by viewModel.mediaPickerTrigger.collectAsStateWithLifecycle()
     val externalLinkTrigger by viewModel.externalLinkTrigger.collectAsStateWithLifecycle()
     val openAppTrigger by viewModel.openAppTrigger.collectAsStateWithLifecycle()
     val calendarEventTrigger by viewModel.calendarEventTrigger.collectAsStateWithLifecycle()
     val systemActionTrigger by viewModel.systemActionTrigger.collectAsStateWithLifecycle()
     val galleryDeleteRequest by viewModel.galleryDeleteRequest.collectAsStateWithLifecycle()
+    val pendingScreenSession by com.example.accessibility.ScreenCaptureBridge.pendingSession.collectAsStateWithLifecycle()
+    val pendingCloudConsent by viewModel.pendingCloudConsent.collectAsStateWithLifecycle()
+    val isSendingCloudConsent by viewModel.isSendingCloudConsent.collectAsStateWithLifecycle()
+
+    LaunchedEffect(pendingScreenSession) {
+        if (pendingScreenSession != null) {
+            viewModel.processPendingScreenCapture()
+        }
+    }
+
+    LaunchedEffect(mediaPickerTrigger) {
+        mediaPickerTrigger?.let {
+            viewModel.clearMediaPickerTrigger()
+            visualMediaPickerLauncher.launch(
+                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+            )
+        }
+    }
 
     val nearbyPermissionsLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -729,9 +773,9 @@ fun AetherAppScreen(viewModel: ChatViewModel) {
                                 letterSpacing = 1.5.sp
                             )
                             Text(
-                                text = "Menú de módulos",
+                                text = "Menú de módulos • v${BuildConfig.VERSION_NAME} (#${BuildConfig.VERSION_CODE})",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = TextPrincipal.copy(alpha = 0.55f)
+                                color = TextPrincipal.copy(alpha = 0.65f)
                             )
                         }
                     }
@@ -1241,70 +1285,43 @@ fun AetherAppScreen(viewModel: ChatViewModel) {
                 }
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "Selecciona un vector o archivo para inyectar en la caché de AETHER:",
-                        color = TextPrincipal.copy(alpha = 0.7f),
-                        fontSize = 13.sp,
-                        modifier = Modifier.padding(bottom = 8.dp)
+                        text = "Selecciona una imagen, vídeo o documento de tu dispositivo mediante los selectores oficiales de Android (sin permisos amplios de almacenamiento):",
+                        color = TextPrincipal.copy(alpha = 0.8f),
+                        fontSize = 13.sp
                     )
-
-                    val demoFiles = listOf(
-                        "aether_mind.py" to "Módulo descriptor de capas relacionales",
-                        "constan_kb.json" to "Base de conocimientos local de física",
-                        "aether_veritas.py" to "Módulo central de automejora de Veritas",
-                        "aether_vision.py" to "Capa descriptiva para cámara del dispositivo"
-                    )
-
-                    demoFiles.forEach { (fileName, label) ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(BackgroundDark)
-                                .clickable {
-                                    viewModel.simulateFileAttachment(fileName)
-                                    showAttachmentDialog = false
-                                }
-                                .padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.InsertDriveFile,
-                                contentDescription = "File Type",
-                                tint = AccentCyan.copy(alpha = 0.7f),
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Column {
-                                Text(
-                                    text = fileName,
-                                    color = AccentCyan,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 13.sp
-                                )
-                                Text(
-                                    text = label,
-                                    color = TextPrincipal.copy(alpha = 0.5f),
-                                    fontSize = 11.sp
-                                )
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(16.dp))
                     Button(
-                        onClick = { 
+                        onClick = {
+                            showAttachmentDialog = false
+                            visualMediaPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                            )
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("attach_visual_media_button"),
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentCyan)
+                    ) {
+                        Icon(imageVector = Icons.Default.PhotoLibrary, contentDescription = null, tint = BackgroundDark)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("IMAGEN O VÍDEO DE GALERÍA", color = BackgroundDark, fontWeight = FontWeight.Bold)
+                    }
+                    OutlinedButton(
+                        onClick = {
                             showAttachmentDialog = false
                             filePickerLauncher.launch("*/*")
                         },
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(containerColor = AccentCyan)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("attach_files_button"),
+                        border = BorderStroke(1.dp, AccentCyan.copy(alpha = 0.6f))
                     ) {
-                        Icon(imageVector = Icons.Default.Folder, contentDescription = null, tint = BackgroundDark)
+                        Icon(imageVector = Icons.Default.Folder, contentDescription = null, tint = AccentCyan)
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("EXAMINAR ARCHIVOS...", color = BackgroundDark, fontWeight = FontWeight.Bold)
+                        Text("EXAMINAR ARCHIVOS...", color = AccentCyan, fontWeight = FontWeight.Bold)
                     }
                 }
             },
@@ -1518,6 +1535,144 @@ fun AetherAppScreen(viewModel: ChatViewModel) {
             isAetherSpeaking = isAetherSpeaking
         )
     }
+
+    pendingCloudConsent?.let { consentReq ->
+        CloudSendConsentDialog(
+            request = consentReq,
+            isSending = isSendingCloudConsent,
+            onSelectProvider = { viewModel.switchCloudConsentProvider(it) },
+            onDismiss = { viewModel.dismissCloudConsent() },
+            onConfirmSend = { viewModel.confirmAndSendCloudConsent() }
+        )
+    }
+}
+
+@Composable
+fun CloudSendConsentDialog(
+    request: com.example.security.CloudSendConsentRequest,
+    isSending: Boolean,
+    onSelectProvider: (com.example.security.CloudProviderChoice) -> Unit,
+    onDismiss: () -> Unit,
+    onConfirmSend: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = { if (!isSending) onDismiss() },
+        containerColor = DarkCardBg,
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier
+            .border(1.dp, StatusAmber.copy(alpha = 0.6f), RoundedCornerShape(16.dp))
+            .testTag("cloud_consent_dialog"),
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Default.Security,
+                    contentDescription = "Permiso de envío a la nube",
+                    tint = StatusAmber
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Confirmar envío a la nube",
+                    color = TextPrincipal,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "AETHER procesa pantalla y correo en local por defecto. Antes de enviar a la nube (sin herramientas de acción), revisa el contenido exacto ya censurado:",
+                    color = TextPrincipal.copy(alpha = 0.85f),
+                    fontSize = 12.sp
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    com.example.security.CloudProviderChoice.entries.forEach { provider ->
+                        val selected = request.provider == provider
+                        OutlinedButton(
+                            onClick = { onSelectProvider(provider) },
+                            enabled = !isSending,
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = if (selected) AccentCyan.copy(alpha = 0.2f) else Color.Transparent,
+                                contentColor = if (selected) AccentCyan else TextPrincipal
+                            ),
+                            border = BorderStroke(1.dp, if (selected) AccentCyan else TextPrincipal.copy(alpha = 0.3f)),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                        ) {
+                            Text(provider.displayName, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+                Text(
+                    text = request.untrustedContent.redactionSummary.summaryEs(),
+                    color = StatusGreen,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                if (!request.screenshotBase64.isNullOrBlank()) {
+                    Text(
+                        text = "• Incluye captura visual adjunta (solo disponible en Gemini).",
+                        color = StatusAmber,
+                        fontSize = 11.5.sp
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 90.dp, max = 210.dp)
+                        .background(BackgroundDark, RoundedCornerShape(10.dp))
+                        .border(0.5.dp, AccentCyan.copy(alpha = 0.3f), RoundedCornerShape(10.dp))
+                        .padding(10.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    Text(
+                        text = request.redactedPayloadPreview,
+                        color = TextPrincipal.copy(alpha = 0.9f),
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirmSend,
+                enabled = !isSending,
+                colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = BackgroundDark),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("cloud_consent_confirm_button")
+            ) {
+                if (isSending) {
+                    CircularProgressIndicator(
+                        color = BackgroundDark,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                }
+                Text("Autorizar y enviar", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                enabled = !isSending,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("cloud_consent_cancel_button")
+            ) {
+                Text("Mantener local", color = StatusRed)
+            }
+        }
+    )
 }
 
 @Composable
@@ -1527,10 +1682,14 @@ fun ChatTabContent(
     isRecordingVoice: Boolean,
     listState: androidx.compose.foundation.lazy.LazyListState
 ) {
-    // Scroll automatically at startup/new message
-    LaunchedEffect(messages.size) {
-        if (messages.isNotEmpty()) {
-            listState.animateScrollToItem(messages.size - 1)
+    val ephemeralCards by viewModel.ephemeralReadOnlyCards.collectAsStateWithLifecycle()
+    val isEmailBusy by viewModel.isEmailBusy.collectAsStateWithLifecycle()
+
+    // Scroll automatically at startup/new message or ephemeral card
+    LaunchedEffect(messages.size, ephemeralCards.size) {
+        val total = messages.size + ephemeralCards.size
+        if (total > 0) {
+            listState.animateScrollToItem(total - 1)
         }
     }
 
@@ -1558,6 +1717,32 @@ fun ChatTabContent(
                     fontWeight = FontWeight.Bold,
                     fontSize = 11.sp,
                     letterSpacing = 1.sp
+                )
+            }
+        }
+
+        AnimatedVisibility(visible = isEmailBusy) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(AccentCyan.copy(alpha = 0.14f))
+                    .border(0.5.dp, AccentCyan.copy(alpha = 0.35f))
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                CircularProgressIndicator(
+                    color = AccentCyan,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(12.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "CONSULTANDO IMAP SSL (READ_ONLY + BODY.PEEK)...",
+                    color = AccentCyan,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 11.sp
                 )
             }
         }
@@ -1646,9 +1831,19 @@ fun ChatTabContent(
             items(messages, key = { it.id }) { message ->
                 ChatBubbleContainer(message)
             }
+            items(ephemeralCards, key = { "ephemeral_${it.id}" }) { card ->
+                EphemeralReadOnlyCardContainer(
+                    card = card,
+                    onReadEmail = { uid -> viewModel.readAndSummarizeEmail(uid) },
+                    onRequestGemini = { viewModel.requestCloudConsent(card.id, com.example.security.CloudProviderChoice.GEMINI) },
+                    onRequestGroq = { viewModel.requestCloudConsent(card.id, com.example.security.CloudProviderChoice.GROQ) },
+                    onSaveExplicitly = { viewModel.saveEphemeralCardExplicitly(card.id) },
+                    onDismiss = { viewModel.dismissEphemeralCard(card.id) }
+                )
+            }
         }
 
-        // Action panel row showing shortcuts for simulation demo
+        // Action panel row showing shortcuts for read-only tools and live camera
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1657,29 +1852,192 @@ fun ChatTabContent(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "SENSORES DEMO: ",
+                text = "ACCESOS: ",
                 style = MaterialTheme.typography.labelSmall,
-                color = TextPrincipal.copy(alpha = 0.4f)
+                color = TextPrincipal.copy(alpha = 0.45f)
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "📷 MIRAR ENTORNO",
+                    text = "📧 NO LEÍDOS",
                     style = MaterialTheme.typography.labelSmall,
                     color = AccentCyan,
                     modifier = Modifier
-                        .clickable { viewModel.simulateCameraCapture() }
+                        .minimumInteractiveComponentSize()
+                        .clickable { viewModel.readUnreadEmails() }
                         .border(0.5.dp, AccentCyan, RoundedCornerShape(4.dp))
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                        .testTag("chip_unread_emails")
                 )
                 Text(
-                    text = "🐍 RE-INDEXAR KB",
+                    text = "🖥️ PANTALLA",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = StatusGreen,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clickable { viewModel.sendMessage("lee mi pantalla") }
+                        .border(0.5.dp, StatusGreen, RoundedCornerShape(4.dp))
+                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                        .testTag("chip_read_screen")
+                )
+                Text(
+                    text = "📷 ENTORNO",
                     style = MaterialTheme.typography.labelSmall,
                     color = StatusAmber,
                     modifier = Modifier
-                        .clickable { viewModel.simulateFileAttachment("constan_kb.json") }
+                        .minimumInteractiveComponentSize()
+                        .clickable { viewModel.triggerCameraAction("describe lo que ves") }
                         .border(0.5.dp, StatusAmber, RoundedCornerShape(4.dp))
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                        .testTag("chip_camera_describe")
                 )
+            }
+        }
+    }
+}
+
+@Composable
+fun EphemeralReadOnlyCardContainer(
+    card: ChatViewModel.EphemeralReadOnlyCard,
+    onReadEmail: (Long) -> Unit,
+    onRequestGemini: () -> Unit,
+    onRequestGroq: () -> Unit,
+    onSaveExplicitly: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    Surface(
+        color = Color(0xFF141E2E),
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, StatusAmber.copy(alpha = 0.55f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("ephemeral_card_${card.id}")
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = card.title,
+                        color = AccentCyan,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp
+                    )
+                    Text(
+                        text = "${card.engineLabel} · ${if (card.savedExplicitly) "Guardado explícitamente" else "Temporal (sin guardar en Room)"}",
+                        color = StatusAmber,
+                        fontSize = 10.5.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Cerrar tarjeta temporal",
+                        tint = TextPrincipal.copy(alpha = 0.6f),
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+            if (card.userPrompt.isNotBlank()) {
+                Text(
+                    text = card.userPrompt,
+                    color = TextPrincipal.copy(alpha = 0.7f),
+                    fontSize = 12.sp
+                )
+            }
+            Text(
+                text = card.answerText,
+                color = TextPrincipal,
+                fontSize = 13.5.sp,
+                lineHeight = 1.45.em
+            )
+
+            if (card.emailSummaries.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    card.emailSummaries.take(8).forEachIndexed { idx, mail ->
+                        Surface(
+                            color = BackgroundDark.copy(alpha = 0.7f),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(0.5.dp, AccentCyan.copy(alpha = 0.3f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${idx + 1}. ${mail.subject}",
+                                        color = TextPrincipal,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${mail.from} · ${mail.sentDateLabel}",
+                                        color = TextPrincipal.copy(alpha = 0.6f),
+                                        fontSize = 10.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                TextButton(
+                                    onClick = { onReadEmail(mail.uid) },
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) {
+                                    Text("Resumir", color = AccentCyan, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (card.untrustedContent != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onRequestGemini,
+                        border = BorderStroke(1.dp, AccentCyan.copy(alpha = 0.6f)),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                    ) {
+                        Text("Pedir permiso Gemini", fontSize = 11.sp, color = AccentCyan, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    OutlinedButton(
+                        onClick = onRequestGroq,
+                        border = BorderStroke(1.dp, StatusAmber.copy(alpha = 0.6f)),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                    ) {
+                        Text("Pedir permiso Groq", fontSize = 11.sp, color = StatusAmber, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                if (!card.savedExplicitly) {
+                    OutlinedButton(
+                        onClick = onSaveExplicitly,
+                        border = BorderStroke(1.dp, StatusGreen.copy(alpha = 0.6f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                    ) {
+                        Text("Guarda esto en memoria (opcional)", fontSize = 11.5.sp, color = StatusGreen)
+                    }
+                }
             }
         }
     }
@@ -2978,7 +3336,7 @@ fun AgentsTabContent(viewModel: ChatViewModel) {
                             .testTag("agents_open_operations_button")
                     ) {
                         Icon(
-                            imageVector = Icons.Default.ReceiptLong,
+                            imageVector = Icons.AutoMirrored.Filled.ReceiptLong,
                             contentDescription = "Abrir registro de operaciones",
                             modifier = Modifier.size(16.dp)
                         )
@@ -3767,7 +4125,85 @@ fun SystemTabContent(viewModel: ChatViewModel) {
             color = AccentCyan,
             fontFamily = FontFamily.Monospace
         )
-        Spacer(modifier = Modifier.height(20.dp))
+        Text(
+            text = "Versión ${BuildConfig.VERSION_NAME} (código ${BuildConfig.VERSION_CODE}) • ${BuildConfig.APPLICATION_ID}",
+            color = TextPrincipal.copy(alpha = 0.7f),
+            fontSize = 11.5.sp,
+            fontFamily = FontFamily.Monospace,
+            modifier = Modifier.testTag("system_version_label")
+        )
+        Spacer(modifier = Modifier.height(14.dp))
+
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("system_all_modules_card"),
+            colors = CardDefaults.cardColors(containerColor = BackgroundDark.copy(alpha = 0.65f)),
+            border = BorderStroke(1.dp, StatusGreen.copy(alpha = 0.45f))
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Módulos integrados en v${BuildConfig.VERSION_NAME}",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace
+                )
+                Text(
+                    text = "Incluye: Chat Local (Gemma 3) y Online (Gemini/Groq), Voz Live, Visión (Cámara en vivo, Imágenes y Vídeos adjuntos), Lectura de Pantalla Accesible bajo demanda, Correo Gmail IMAP solo lectura (Keystore), Telemetría física, Dispositivos cercanos Wi-Fi/BLE, Veritas/RAE y Evolución controlada.",
+                    color = TextPrincipal.copy(alpha = 0.78f),
+                    fontSize = 11.5.sp,
+                    lineHeight = 16.sp
+                )
+                val quickModules = listOf(
+                    AetherTab.CHAT to "Chat",
+                    AetherTab.VISION to "Visión",
+                    AetherTab.DEVICES to "Dispositivos",
+                    AetherTab.VERITAS to "Veritas",
+                    AetherTab.AGENTS to "Agentes",
+                    AetherTab.MIND to "Mente",
+                    AetherTab.OPERATIONS to "Registro",
+                    AetherTab.IMPROVEMENTS to "Mejoras"
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    quickModules.take(4).forEach { (tab, title) ->
+                        OutlinedButton(
+                            onClick = { viewModel.selectTab(tab) },
+                            border = BorderStroke(0.75.dp, AccentCyan.copy(alpha = 0.45f)),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("quick_module_${tab.name.lowercase()}")
+                        ) {
+                            Text(title, color = AccentCyan, fontSize = 10.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    quickModules.drop(4).forEach { (tab, title) ->
+                        OutlinedButton(
+                            onClick = { viewModel.selectTab(tab) },
+                            border = BorderStroke(0.75.dp, AccentCyan.copy(alpha = 0.45f)),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("quick_module_${tab.name.lowercase()}")
+                        ) {
+                            Text(title, color = AccentCyan, fontSize = 10.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(16.dp))
 
         Card(
             modifier = Modifier.fillMaxWidth(),
@@ -3988,7 +4424,607 @@ fun SystemTabContent(viewModel: ChatViewModel) {
                 }
             }
         }
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        // --- ESTADO DE PERMISOS ---
+        val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+        var accessibilitySystemEnabled by remember {
+            mutableStateOf(com.example.accessibility.ScreenCaptureBridge.isAccessibilityEnabledInSystem(context))
+        }
+        var cameraGranted by remember {
+            mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
+        }
+        var micGranted by remember {
+            mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
+        }
+        var notificationsGranted by remember {
+            mutableStateOf(
+                android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU ||
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+            )
+        }
+        val serviceConnected by viewModel.isAccessibilityServiceConnected.collectAsStateWithLifecycle()
+        val overlayEnabled by viewModel.isOverlayButtonEnabled.collectAsStateWithLifecycle()
+        val blockedApps by viewModel.blockedScreenApps.collectAsStateWithLifecycle()
+
+        DisposableEffect(lifecycleOwner) {
+            val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                    accessibilitySystemEnabled = com.example.accessibility.ScreenCaptureBridge.isAccessibilityEnabledInSystem(context)
+                    cameraGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                    micGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                    notificationsGranted = android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU ||
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        }
+
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("settings_permissions_card"),
+            colors = CardDefaults.cardColors(containerColor = BackgroundDark.copy(alpha = 0.6f)),
+            border = BorderStroke(1.dp, AccentCyan.copy(alpha = 0.35f))
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Estado de Permisos y Accesibilidad",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace
+                )
+                PermissionStatusRow(
+                    label = "Servicio Lectura Pantalla",
+                    granted = accessibilitySystemEnabled || serviceConnected,
+                    detail = if (serviceConnected) "Conectado (overlay TYPE_ACCESSIBILITY_OVERLAY)" else if (accessibilitySystemEnabled) "Activado en sistema" else "Inactivo"
+                )
+                PermissionStatusRow(
+                    label = "Cámara",
+                    granted = cameraGranted,
+                    detail = if (cameraGranted) "Concedido" else "Pendiente"
+                )
+                PermissionStatusRow(
+                    label = "Micrófono",
+                    granted = micGranted,
+                    detail = if (micGranted) "Concedido" else "Pendiente"
+                )
+                PermissionStatusRow(
+                    label = "Notificaciones",
+                    granted = notificationsGranted,
+                    detail = if (notificationsGranted) "Concedido" else "Pendiente"
+                )
+                var showAccessibilityDisclosure by remember { mutableStateOf(false) }
+                if (showAccessibilityDisclosure) {
+                    AlertDialog(
+                        onDismissRequest = { showAccessibilityDisclosure = false },
+                        containerColor = DarkCardBg,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.testTag("accessibility_prominent_disclosure_dialog"),
+                        title = {
+                            Text(
+                                text = "Divulgación de Accesibilidad",
+                                color = TextPrincipal,
+                                fontWeight = FontWeight.Bold
+                            )
+                        },
+                        text = {
+                            Text(
+                                text = "AETHER usa la API de Accesibilidad de Android únicamente bajo demanda cuando pulsas el botón flotante «AE • Leer», para leer el texto o tomar una captura de la pantalla visible y responder tu pregunta.\n\n" +
+                                    "• No captura en segundo plano de forma continua.\n" +
+                                    "• Ignora campos de contraseña (isPassword) y bloquea apps sensibles (banca, gestores de claves y 2FA).\n" +
+                                    "• No ejecuta acciones automáticas ni envía datos a la nube (Gemini/Groq) sin mostrar vista previa y pedir tu permiso explícito.\n" +
+                                    "• No es una herramienta de accesibilidad para discapacidades.",
+                                color = TextPrincipal.copy(alpha = 0.85f),
+                                fontSize = 12.5.sp,
+                                lineHeight = 18.sp
+                            )
+                        },
+                        confirmButton = {
+                            Button(
+                                onClick = {
+                                    showAccessibilityDisclosure = false
+                                    runCatching {
+                                        val accIntent = Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        }
+                                        context.startActivity(accIntent)
+                                    }.onFailure { err ->
+                                        Toast.makeText(context, "No se pudieron abrir Ajustes de Accesibilidad: ${err.message}", Toast.LENGTH_LONG).show()
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = Color.Black),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("accessibility_disclosure_accept_button")
+                            ) {
+                                Text("Aceptar y abrir Ajustes", fontWeight = FontWeight.Bold)
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(
+                                onClick = { showAccessibilityDisclosure = false },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Text("Cancelar", color = StatusRed)
+                            }
+                        }
+                    )
+                }
+                Button(
+                    onClick = { showAccessibilityDisclosure = true },
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = Color.Black),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("open_accessibility_settings_button")
+                ) {
+                    Text("CONFIGURAR LECTURA DE PANTALLA (VER AVISO)", fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        // --- LECTURA DE PANTALLA (BAJO DEMANDA & APPS BLOQUEADAS) ---
+        var newBlockedPackageInput by remember { mutableStateOf("") }
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("settings_screen_read_card"),
+            colors = CardDefaults.cardColors(containerColor = BackgroundDark.copy(alpha = 0.6f)),
+            border = BorderStroke(1.dp, AccentCyan.copy(alpha = 0.35f))
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Lectura de Pantalla (Bajo Demanda)",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace
+                )
+                Text(
+                    text = "Botón flotante «AE • Leer» para capturar la app visible antes de entrar al chat. Ignora campos isPassword, bloquea apps sensibles y detecta ventanas FLAG_SECURE.",
+                    color = Color.Gray,
+                    fontSize = 11.5.sp
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Mostrar botón flotante",
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Switch(
+                        checked = overlayEnabled,
+                        onCheckedChange = { viewModel.setOverlayButtonEnabled(it) },
+                        modifier = Modifier.testTag("overlay_toggle_switch")
+                    )
+                }
+                HorizontalDivider(color = AccentCyan.copy(alpha = 0.15f))
+                Text(
+                    text = "Apps bloqueadas (${blockedApps.size}):",
+                    color = StatusAmber,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = newBlockedPackageInput,
+                        onValueChange = { newBlockedPackageInput = it },
+                        label = { Text("Paquete o prefijo (ej. com.banco)", fontSize = 11.sp) },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = AccentCyan,
+                            unfocusedBorderColor = AccentCyan.copy(alpha = 0.4f),
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("blocked_app_input")
+                    )
+                    Button(
+                        onClick = {
+                            if (newBlockedPackageInput.isNotBlank()) {
+                                viewModel.addBlockedScreenApp(newBlockedPackageInput)
+                                newBlockedPackageInput = ""
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = Color.Black),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("blocked_app_add_button")
+                    ) {
+                        Text("Añadir", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    blockedApps.sorted().forEach { pkg ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(Color(0xFF121A26), RoundedCornerShape(8.dp))
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = pkg,
+                                color = TextPrincipal.copy(alpha = 0.85f),
+                                fontSize = 11.5.sp,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(
+                                onClick = { viewModel.removeBlockedScreenApp(pkg) }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Delete,
+                                    contentDescription = "Quitar $pkg de bloqueadas",
+                                    tint = StatusRed,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+                OutlinedButton(
+                    onClick = { viewModel.resetBlockedScreenApps() },
+                    border = BorderStroke(1.dp, AccentCyan.copy(alpha = 0.4f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                ) {
+                    Text("Restaurar lista por defecto (banca, claves, 2FA)", color = AccentCyan, fontSize = 11.5.sp)
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        // --- CORREO IMAP SOLO LECTURA ---
+        val emailMeta by viewModel.emailMetadata.collectAsStateWithLifecycle()
+        val emailSettingsMsg by viewModel.emailSettingsMessage.collectAsStateWithLifecycle()
+        val isEmailBusy by viewModel.isEmailBusy.collectAsStateWithLifecycle()
+        var emailAddressInput by remember { mutableStateOf("") }
+        var emailAppPasswordInput by remember { mutableStateOf("") }
+
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("settings_imap_email_card"),
+            colors = CardDefaults.cardColors(containerColor = BackgroundDark.copy(alpha = 0.6f)),
+            border = BorderStroke(1.dp, AccentCyan.copy(alpha = 0.35f))
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Correo Gmail IMAP (Solo Lectura)",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace
+                )
+                Text(
+                    text = "Conecta a imap.gmail.com:993 (SSL) con contraseña de aplicación cifrada en Android Keystore. Usa siempre Folder.READ_ONLY y BODY.PEEK (sin marcar como leído, sin enviar ni borrar).",
+                    color = Color.Gray,
+                    fontSize = 11.5.sp
+                )
+                Text(
+                    text = if (emailMeta.configured) {
+                        "Estado: Configurado en ${emailMeta.storageBackend} (${emailMeta.maskedEmail})."
+                    } else {
+                        "Estado: Sin credenciales guardadas."
+                    },
+                    color = if (emailMeta.configured) StatusGreen else Color(0xFFFFB74D),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                OutlinedTextField(
+                    value = emailAddressInput,
+                    onValueChange = { emailAddressInput = it },
+                    label = { Text("Correo Gmail", fontSize = 12.sp) },
+                    placeholder = { Text("tu.correo@gmail.com", fontSize = 12.sp) },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = AccentCyan,
+                        unfocusedBorderColor = AccentCyan.copy(alpha = 0.4f),
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("imap_email_input")
+                )
+                OutlinedTextField(
+                    value = emailAppPasswordInput,
+                    onValueChange = { emailAppPasswordInput = it },
+                    label = { Text("Contraseña de aplicación (16 caracteres)", fontSize = 12.sp) },
+                    placeholder = { Text("xxxx xxxx xxxx xxxx", fontSize = 12.sp) },
+                    singleLine = true,
+                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = AccentCyan,
+                        unfocusedBorderColor = AccentCyan.copy(alpha = 0.4f),
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("imap_app_password_input")
+                )
+                if (!emailSettingsMsg.isNullOrBlank()) {
+                    Text(
+                        text = emailSettingsMsg.orEmpty(),
+                        color = if (emailSettingsMsg!!.contains("Error", ignoreCase = true)) StatusRed else AccentCyan,
+                        fontSize = 11.5.sp
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            viewModel.saveEmailCredentials(emailAddressInput, emailAppPasswordInput)
+                            emailAppPasswordInput = ""
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = Color.Black),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("imap_save_button")
+                    ) {
+                        Text("Guardar Keystore", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            viewModel.clearEmailCredentials()
+                            emailAddressInput = ""
+                            emailAppPasswordInput = ""
+                        },
+                        border = BorderStroke(1.dp, StatusRed.copy(alpha = 0.6f)),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("imap_clear_button")
+                    ) {
+                        Text("Borrar", color = StatusRed, fontSize = 12.sp)
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { viewModel.testEmailConnection() },
+                        enabled = !isEmailBusy,
+                        border = BorderStroke(1.dp, AccentCyan.copy(alpha = 0.6f)),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("imap_test_button")
+                    ) {
+                        Text(if (isEmailBusy) "Conectando..." else "Probar conexión", color = AccentCyan, fontSize = 11.5.sp)
+                    }
+                    OutlinedButton(
+                        onClick = { viewModel.readUnreadEmails() },
+                        enabled = !isEmailBusy,
+                        border = BorderStroke(1.dp, StatusGreen.copy(alpha = 0.6f)),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("imap_read_unread_button")
+                    ) {
+                        Text("Ver no leídos", color = StatusGreen, fontSize = 11.5.sp)
+                    }
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(16.dp))
+
+        // --- PRIVACIDAD, POLÍTICA DE DATOS Y BORRADO LOCAL (GOOGLE PLAY) ---
+        val privacyMsg by viewModel.privacyStatusMessage.collectAsStateWithLifecycle()
+        var showPrivacyDialog by remember { mutableStateOf(false) }
+        var showWipeConfirmDialog by remember { mutableStateOf(false) }
+
+        if (showPrivacyDialog) {
+            AlertDialog(
+                onDismissRequest = { showPrivacyDialog = false },
+                containerColor = DarkCardBg,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.testTag("privacy_policy_dialog"),
+                title = {
+                    Text("Privacidad y Seguridad de Datos", color = TextPrincipal, fontWeight = FontWeight.Bold)
+                },
+                text = {
+                    Column(
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "1. Almacenamiento local-first: tu historial de chat y preferencias se guardan en tu dispositivo (Room / SQLite).",
+                            color = TextPrincipal.copy(alpha = 0.85f),
+                            fontSize = 12.sp
+                        )
+                        Text(
+                            text = "2. Sin permisos amplios de almacenamiento: imágenes, vídeos y documentos se eligen únicamente bajo demanda con Android Photo Picker y SAF.",
+                            color = TextPrincipal.copy(alpha = 0.85f),
+                            fontSize = 12.sp
+                        )
+                        Text(
+                            text = "3. Credenciales cifradas: el correo/contraseña de aplicación IMAP (solo lectura, BODY.PEEK) y claves opcionales de YouTube/GitHub se cifran con Android Keystore (AES-256-GCM) y se excluyen de copias de seguridad en la nube.",
+                            color = TextPrincipal.copy(alpha = 0.85f),
+                            fontSize = 12.sp
+                        )
+                        Text(
+                            text = "4. Procesamiento en la nube transparente: las consultas de chat online se envían a la API de Gemini. Los datos de pantalla y correo se procesan en local por defecto, ocultan códigos OTP/tarjetas y solo se envían a Gemini o Groq si revisas la vista previa y confirmas explícitamente.",
+                            color = TextPrincipal.copy(alpha = 0.85f),
+                            fontSize = 12.sp
+                        )
+                        Text(
+                            text = "5. Control total: puedes revocar permisos en Ajustes de Android o borrar todos tus datos locales desde esta pantalla en cualquier momento.",
+                            color = TextPrincipal.copy(alpha = 0.85f),
+                            fontSize = 12.sp
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = { showPrivacyDialog = false },
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = Color.Black),
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text("Entendido", fontWeight = FontWeight.Bold)
+                    }
+                }
+            )
+        }
+
+        if (showWipeConfirmDialog) {
+            AlertDialog(
+                onDismissRequest = { showWipeConfirmDialog = false },
+                containerColor = DarkCardBg,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.testTag("wipe_data_confirm_dialog"),
+                title = {
+                    Text("Borrar todos los datos locales", color = StatusRed, fontWeight = FontWeight.Bold)
+                },
+                text = {
+                    Text(
+                        text = "Se eliminarán definitivamente del dispositivo el historial de chat, las tarjetas temporales, la caché de galería y las credenciales cifradas (correo IMAP, YouTube y GitHub).",
+                        color = TextPrincipal.copy(alpha = 0.85f),
+                        fontSize = 12.5.sp
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            showWipeConfirmDialog = false
+                            viewModel.deleteAllLocalUserData()
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = StatusRed, contentColor = Color.White),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("wipe_data_confirm_button")
+                    ) {
+                        Text("Eliminar todo", fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = { showWipeConfirmDialog = false },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text("Cancelar", color = TextPrincipal)
+                    }
+                }
+            )
+        }
+
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("settings_privacy_card"),
+            colors = CardDefaults.cardColors(containerColor = BackgroundDark.copy(alpha = 0.6f)),
+            border = BorderStroke(1.dp, StatusGreen.copy(alpha = 0.35f))
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Privacidad y Control de Datos",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace
+                )
+                Text(
+                    text = "Sin permisos amplios de galería ni QUERY_ALL_PACKAGES. Las credenciales del Keystore están excluidas de backups en la nube.",
+                    color = Color.Gray,
+                    fontSize = 11.5.sp
+                )
+                if (!privacyMsg.isNullOrBlank()) {
+                    Text(
+                        text = privacyMsg.orEmpty(),
+                        color = StatusGreen,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { showPrivacyDialog = true },
+                        border = BorderStroke(1.dp, AccentCyan.copy(alpha = 0.6f)),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("open_privacy_policy_button")
+                    ) {
+                        Text("Política de datos", color = AccentCyan, fontSize = 11.5.sp)
+                    }
+                    OutlinedButton(
+                        onClick = { showWipeConfirmDialog = true },
+                        border = BorderStroke(1.dp, StatusRed.copy(alpha = 0.7f)),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("wipe_local_data_button")
+                    ) {
+                        Text("Borrar datos", color = StatusRed, fontSize = 11.5.sp)
+                    }
+                }
+            }
+        }
         Spacer(modifier = Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun PermissionStatusRow(
+    label: String,
+    granted: Boolean,
+    detail: String
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color(0xFF121A26), RoundedCornerShape(8.dp))
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = label, color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+            Text(text = detail, color = Color.Gray, fontSize = 11.sp)
+        }
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .background((if (granted) StatusGreen else StatusRed).copy(alpha = 0.16f))
+                .padding(horizontal = 8.dp, vertical = 4.dp)
+        ) {
+            Text(
+                text = if (granted) "ACTIVO" else "INACTIVO",
+                color = if (granted) StatusGreen else StatusRed,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace
+            )
+        }
     }
 }
 
@@ -4021,6 +5057,94 @@ fun ChatBubbleContainer(message: Message) {
                                 .padding(bottom = 8.dp),
                             contentScale = androidx.compose.ui.layout.ContentScale.Fit
                         )
+                    } else if (!message.fileUri.isNullOrBlank()) {
+                        val bubbleContext = LocalContext.current
+                        val isVideoAttachment = remember(message.fileUri, message.text) {
+                            com.example.manager.MediaAttachmentProcessor.isVideoUriOrName(
+                                bubbleContext,
+                                message.fileUri,
+                                message.text
+                            )
+                        }
+                        val isImageAttachment = remember(message.fileUri, isVideoAttachment, message.text) {
+                            if (isVideoAttachment) false else {
+                                val parsed = runCatching { android.net.Uri.parse(message.fileUri) }.getOrNull()
+                                val mime = parsed?.let { runCatching { bubbleContext.contentResolver.getType(it) }.getOrNull() }
+                                val name = parsed?.lastPathSegment.orEmpty()
+                                com.example.manager.MediaAttachmentProcessor.classifyAttachment(mime, name) ==
+                                    com.example.manager.AttachedMediaKind.IMAGE ||
+                                    message.text.contains("imagen", ignoreCase = true)
+                            }
+                        }
+
+                        if (isVideoAttachment) {
+                            val videoThumb by produceState<Bitmap?>(initialValue = null, key1 = message.fileUri) {
+                                value = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        val parsed = android.net.Uri.parse(message.fileUri)
+                                        com.example.manager.MediaAttachmentProcessor.extractFirstVideoThumbnail(
+                                            bubbleContext,
+                                            parsed,
+                                            maxDim = 480
+                                        )
+                                    }.getOrNull()
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(176.dp)
+                                    .padding(bottom = 8.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(BackgroundDark),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                val thumb = videoThumb
+                                if (thumb != null) {
+                                    Image(
+                                        bitmap = thumb.asImageBitmap(),
+                                        contentDescription = "Vista previa de vídeo adjunto",
+                                        modifier = Modifier.fillMaxSize(),
+                                        contentScale = androidx.compose.ui.layout.ContentScale.Crop
+                                    )
+                                }
+                                Surface(
+                                    color = BackgroundDark.copy(alpha = 0.72f),
+                                    shape = RoundedCornerShape(24.dp),
+                                    border = BorderStroke(1.dp, AccentCyan.copy(alpha = 0.7f))
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.PlayCircle,
+                                            contentDescription = "Vídeo adjunto",
+                                            tint = AccentCyan,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                        Text(
+                                            text = "VÍDEO",
+                                            color = TextPrincipal,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+                        } else if (isImageAttachment) {
+                            coil.compose.AsyncImage(
+                                model = android.net.Uri.parse(message.fileUri),
+                                contentDescription = "Imagen adjunta del usuario",
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 200.dp)
+                                    .padding(bottom = 8.dp)
+                                    .clip(RoundedCornerShape(12.dp)),
+                                contentScale = androidx.compose.ui.layout.ContentScale.Fit
+                            )
+                        }
                     }
                     Text(
                         text = message.text,

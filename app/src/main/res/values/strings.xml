@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">AETHER</string>
+    <string name="accessibility_service_label">AETHER Lectura de Pantalla</string>
+    <string name="accessibility_service_description">Permite que AETHER lea bajo demanda el contenido de tu pantalla mediante el botón flotante, excluyendo contraseñas y aplicaciones bloqueadas.</string>
 </resources>

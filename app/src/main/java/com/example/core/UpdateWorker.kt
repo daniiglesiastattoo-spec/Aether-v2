@@ -1,19 +1,31 @@
 package com.example.core
 
 import android.content.Context
+import android.util.Log
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
-import android.util.Log
+import com.example.manager.DeviceAppManager
+import com.example.manager.LocalLlmEngine
 
+/**
+ * Tarea periódica de mantenimiento local (sincronización del catálogo de apps visibles y
+ * verificación del estado del modelo Gemma 3). Las actualizaciones de la aplicación se
+ * gestionan exclusivamente a través de Google Play Store.
+ */
 class UpdateWorker(
     appContext: Context,
     workerParams: WorkerParameters
 ) : CoroutineWorker(appContext, workerParams) {
 
     override suspend fun doWork(): Result {
-        Log.i("UpdateWorker", "Checking for AETHER internal updates...")
-        AetherCoreService.registrarError("UpdateWorker", "Buscando actualizaciones semanales programadas...")
-        // Enviar aviso al sistema core
-        return Result.success()
+        return try {
+            Log.i("UpdateWorker", "Ejecutando mantenimiento local periódico de AETHER.")
+            LocalLlmEngine.checkModelState(applicationContext)
+            DeviceAppManager.syncAllDeviceApps(applicationContext)
+            Result.success()
+        } catch (e: Exception) {
+            Log.w("UpdateWorker", "Fallo en mantenimiento local: ${e.message}")
+            Result.retry()
+        }
     }
 }

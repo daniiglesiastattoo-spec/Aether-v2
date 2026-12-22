@@ -173,6 +173,53 @@ class ChatViewModel(
     private val _youtubeSettingsMessage = MutableStateFlow<String?>(null)
     val youtubeSettingsMessage: StateFlow<String?> = _youtubeSettingsMessage.asStateFlow()
 
+    // --- PANTALLA (AccessibilityService) & CORREO IMAP SOLO LECTURA ---
+    data class EphemeralReadOnlyCard(
+        val id: String = UUID.randomUUID().toString(),
+        val timestampMs: Long = System.currentTimeMillis(),
+        val title: String,
+        val userPrompt: String,
+        val answerText: String,
+        val engineLabel: String,
+        val untrustedContent: com.example.security.UntrustedExternalContent? = null,
+        val screenshotBase64: String? = null,
+        val opticalSummary: String? = null,
+        val isCloudProcessed: Boolean = false,
+        val savedExplicitly: Boolean = false,
+        val emailSummaries: List<com.example.mail.EmailSummaryItem> = emptyList()
+    )
+
+    private val emailCredentialStore: com.example.mail.EmailCredentialStore =
+        com.example.mail.AndroidKeystoreEmailCredentialStore(context)
+    private val emailClient: com.example.mail.ImapReadOnlyEmailClient =
+        com.example.mail.ImapReadOnlyEmailClient(emailCredentialStore)
+    private var lastEmailSummaries: List<com.example.mail.EmailSummaryItem> = emptyList()
+
+    private val _emailMetadata = MutableStateFlow(emailCredentialStore.getMetadata())
+    val emailMetadata: StateFlow<com.example.mail.EmailCredentialMetadata> = _emailMetadata.asStateFlow()
+
+    private val _emailSettingsMessage = MutableStateFlow<String?>(null)
+    val emailSettingsMessage: StateFlow<String?> = _emailSettingsMessage.asStateFlow()
+
+    private val _isEmailBusy = MutableStateFlow(false)
+    val isEmailBusy: StateFlow<Boolean> = _isEmailBusy.asStateFlow()
+
+    val isAccessibilityServiceConnected: StateFlow<Boolean> =
+        com.example.accessibility.ScreenCaptureBridge.isServiceConnected
+    val isOverlayButtonEnabled: StateFlow<Boolean> =
+        com.example.accessibility.ScreenCaptureBridge.isOverlayEnabled
+    val blockedScreenApps: StateFlow<Set<String>> =
+        com.example.accessibility.ScreenCaptureBridge.blockedPackages
+
+    private val _ephemeralReadOnlyCards = MutableStateFlow<List<EphemeralReadOnlyCard>>(emptyList())
+    val ephemeralReadOnlyCards: StateFlow<List<EphemeralReadOnlyCard>> = _ephemeralReadOnlyCards.asStateFlow()
+
+    private val _pendingCloudConsent = MutableStateFlow<com.example.security.CloudSendConsentRequest?>(null)
+    val pendingCloudConsent: StateFlow<com.example.security.CloudSendConsentRequest?> = _pendingCloudConsent.asStateFlow()
+
+    private val _isSendingCloudConsent = MutableStateFlow(false)
+    val isSendingCloudConsent: StateFlow<Boolean> = _isSendingCloudConsent.asStateFlow()
+
     private val _messages = MutableStateFlow<List<Message>>(emptyList())
     val messages: StateFlow<List<Message>> = _messages.asStateFlow()
 
@@ -181,6 +228,7 @@ class ChatViewModel(
     val allDbMessages: StateFlow<List<Message>> = _allDbMessages.asStateFlow()
 
     init {
+        com.example.accessibility.ScreenCaptureBridge.init(context)
         viewModelScope.launch {
             repository.allMessages.collect { savedMessages ->
                 _allDbMessages.value = savedMessages
@@ -295,6 +343,20 @@ class ChatViewModel(
     private val _cameraActionTrigger = MutableStateFlow<String?>(null)
     val cameraActionTrigger: StateFlow<String?> = _cameraActionTrigger.asStateFlow()
 
+    private val _mediaPickerTrigger = MutableStateFlow<String?>(null)
+    val mediaPickerTrigger: StateFlow<String?> = _mediaPickerTrigger.asStateFlow()
+
+    private data class AttachedVisualMemory(
+        val fileName: String,
+        val kind: com.example.manager.AttachedMediaKind,
+        val frameLabelsAndBase64: List<Pair<String, String>>,
+        val opticalSummary: String,
+        val lastDescription: String
+    )
+
+    @Volatile
+    private var lastAttachedVisualMemory: AttachedVisualMemory? = null
+
     private val _openAppTrigger = MutableStateFlow<String?>(null)
     val openAppTrigger: StateFlow<String?> = _openAppTrigger.asStateFlow()
 
@@ -308,6 +370,14 @@ class ChatViewModel(
 
     fun clearCameraActionTrigger() {
         _cameraActionTrigger.value = null
+    }
+
+    fun triggerMediaPicker(hint: String) {
+        _mediaPickerTrigger.value = hint
+    }
+
+    fun clearMediaPickerTrigger() {
+        _mediaPickerTrigger.value = null
     }
 
     fun triggerAppOpen(appName: String) {
@@ -1063,9 +1133,9 @@ class ChatViewModel(
 
         val allItems = _allGalleryItems.value
         if (!granted && allItems.isEmpty()) {
-            return "🖼️ ACCESO A GALERÍA REQUERIDO:\n\n" +
-                "Aún no tengo permiso para leer la MediaStore de tu dispositivo. " +
-                "Puedes conceder acceso de fotos y vídeos en los Ajustes de la aplicación o adjuntar archivos desde el botón '+' del chat para describirlos y analizarlos."
+            return "🖼️ SELECCIÓN DE FOTOS Y VÍDEOS (SIN PERMISOS AMPLIOS):\n\n" +
+                "Por privacidad y cumplimiento de Google Play, AETHER no solicita permisos amplios de almacenamiento. " +
+                "Pulsa el botón '+' del chat y elige 'Imagen o vídeo de galería' para seleccionar cualquier archivo con el selector oficial de Android y analizarlo."
         }
 
         if (allItems.isEmpty()) {
@@ -1640,6 +1710,57 @@ class ChatViewModel(
             return
         }
 
+        // --- BARRERA DE AISLAMIENTO: "guarda esto" explícito para tarjetas efímeras de pantalla/correo ---
+        val isExplicitSaveEphemeral = _ephemeralReadOnlyCards.value.isNotEmpty() && (
+            msgLower.trim() == "guarda esto" ||
+                msgLower.trim() == "guardar esto" ||
+                msgLower.contains("guarda este resumen") ||
+                msgLower.contains("guarda esta pantalla") ||
+                msgLower.contains("guarda este correo") ||
+                msgLower.contains("guarda esto en memoria")
+            )
+        if (isExplicitSaveEphemeral) {
+            val latestCard = _ephemeralReadOnlyCards.value.last()
+            saveEphemeralCardExplicitly(latestCard.id)
+            return
+        }
+
+        // --- BARRERA DE AISLAMIENTO: Correo IMAP solo lectura (no persiste en Room/Reflexion/Evolution) ---
+        val emailChatIntent = com.example.mail.EmailCommandParser.parse(text)
+        if (emailChatIntent != null) {
+            handleIsolatedEmailIntent(text, emailChatIntent)
+            return
+        }
+
+        // --- BARRERA DE AISLAMIENTO: Lectura de pantalla por comando de chat (sin usar cámara) ---
+        val isScreenReadChatCmd = msgLower.contains("lee mi pantalla") ||
+            msgLower.contains("leer mi pantalla") ||
+            msgLower.contains("leer pantalla") ||
+            msgLower.contains("qué hay en mi pantalla") ||
+            msgLower.contains("que hay en mi pantalla")
+        if (isScreenReadChatCmd) {
+            if (com.example.accessibility.ScreenCaptureBridge.pendingSession.value != null) {
+                processPendingScreenCapture()
+            } else {
+                val enabled = com.example.accessibility.ScreenCaptureBridge.isAccessibilityEnabledInSystem(context) ||
+                    com.example.accessibility.ScreenCaptureBridge.isServiceConnected.value
+                val guidance = if (enabled) {
+                    "El servicio de lectura de pantalla está activo. Cambia a la app que quieras inspeccionar y pulsa el botón flotante «AE • Leer» antes de abrir AETHER."
+                } else {
+                    "Para leer tu pantalla (sin usar la cámara), activa «AETHER Lectura de Pantalla» en Sistema → Accesibilidad y usa el botón flotante «AE • Leer» sobre la app que quieras capturar."
+                }
+                appendEphemeralCard(
+                    EphemeralReadOnlyCard(
+                        title = "Lectura de Pantalla bajo demanda",
+                        userPrompt = text,
+                        answerText = guidance,
+                        engineLabel = "LOCAL (Política de accesibilidad)"
+                    )
+                )
+            }
+            return
+        }
+
         val userMsg = Message(
             text = text,
             sender = Sender.USER
@@ -1825,7 +1946,16 @@ class ChatViewModel(
         // Evaluate trigger intention mimicking aether_agents.py
         parseAgentsIntent(text)
 
-        val isGalleryCmd = !isCameraCmd && !msgLower.contains("nodo") && !msgLower.contains("memoria") && (
+        val isExplicitAttachedMediaQuestion = lastAttachedVisualMemory != null &&
+            !msgLower.contains("galería") && !msgLower.contains("galeria") &&
+            !msgLower.contains("fotos") && !msgLower.contains("carpeta") &&
+            !msgLower.contains("ordena") && !msgLower.contains("organiza") &&
+            !msgLower.contains("borra") && !msgLower.contains("elimina") &&
+            (msgLower.contains("imagen") || msgLower.contains("foto") || msgLower.contains("vídeo") ||
+                msgLower.contains("video") || msgLower.contains("fotograma") || msgLower.contains("escena") ||
+                msgLower.contains("adjunt"))
+
+        val isGalleryCmd = !isCameraCmd && !isExplicitAttachedMediaQuestion && !msgLower.contains("nodo") && !msgLower.contains("memoria") && (
             msgLower == "4-galeria" ||
                 msgLower == "4-galería" ||
                 msgLower.contains("galería") ||
@@ -1839,6 +1969,19 @@ class ChatViewModel(
                         msgLower.contains("lista") || msgLower.contains("muestra") || msgLower.contains("ver ") ||
                         msgLower.contains("busca")))
             )
+
+        val isAttachMediaPickerCmd = !isCameraCmd && !isGalleryCmd && (
+            msgLower.contains("adjuntar imagen") || msgLower.contains("adjunta imagen") || msgLower.contains("adjunta una imagen") ||
+                msgLower.contains("adjuntar foto") || msgLower.contains("adjunta foto") || msgLower.contains("adjunta una foto") ||
+                msgLower.contains("adjuntar video") || msgLower.contains("adjuntar vídeo") ||
+                msgLower.contains("adjunta un video") || msgLower.contains("adjunta un vídeo") ||
+                msgLower.contains("subir imagen") || msgLower.contains("subir foto") ||
+                msgLower.contains("subir video") || msgLower.contains("subir vídeo") ||
+                msgLower.contains("seleccionar imagen") || msgLower.contains("seleccionar video") || msgLower.contains("seleccionar vídeo")
+            )
+        if (isAttachMediaPickerCmd) {
+            triggerMediaPicker(text)
+        }
 
         val isNearbyDeviceCmd = !isCameraCmd && !isGalleryCmd && (
             msgLower == "4b-dispositivos" ||
@@ -2034,6 +2177,16 @@ class ChatViewModel(
             msgLower.startsWith("buscar online ")
         val isWebQuery = detectedUrl != null || isExplicitWebSearch
 
+        val isAttachedVisualFollowUp = !isCameraCmd && !isGalleryCmd && !isNearbyDeviceCmd &&
+            !isAttachMediaPickerCmd && youtubeIntent == null && mediaPlaybackCmd == null &&
+            deviceStatusQuery == null && lastAttachedVisualMemory != null && (
+                isExplicitAttachedMediaQuestion ||
+                    msgLower.contains("qué más ves") || msgLower.contains("que mas ves") ||
+                    msgLower.contains("fíjate") || msgLower.contains("fijate") ||
+                    msgLower.contains("qué dice ahí") || msgLower.contains("que dice ahi") ||
+                    msgLower.contains("qué pone ahí") || msgLower.contains("que pone ahi")
+                )
+
         viewModelScope.launch {
             val counter = withContext(Dispatchers.IO) { memoryStore.incrementExchangesMonotonic(1) }
             _totalExchanges.value = counter.totalExchanges
@@ -2046,7 +2199,8 @@ class ChatViewModel(
 
             val hasActionTriggered = youtubeIntent != null || mediaPlaybackCmd != null || matchResult != null || agendaMatch != null || isSystemAction ||
                 isSyncOrListAppsCmd || isGemmaDownloadCmd || isDictQuery || isWebQuery ||
-                isGalleryCmd || isNearbyDeviceCmd || triggeredExternalLink || isCameraCmd
+                isGalleryCmd || isNearbyDeviceCmd || triggeredExternalLink || isCameraCmd ||
+                isAttachMediaPickerCmd || isAttachedVisualFollowUp
 
             if (currentMode == ConnectionMode.ONLINE) {
                 delay(450)
@@ -2245,6 +2399,38 @@ class ChatViewModel(
                         }
                         "Acción del sistema ejecutada: ${systemActionName} (${receipt.receiptCode})."
                     }
+                    isAttachMediaPickerCmd -> {
+                        val receipt = withContext(Dispatchers.IO) {
+                            memoryOps.recordAgentOperation(
+                                turnId = turnId,
+                                actionType = "media_picker_open",
+                                target = "Selector de imagen/vídeo",
+                                ok = true,
+                                rowsAffected = 1,
+                                detail = "Selector multimedia del sistema abierto."
+                            )
+                        }
+                        "Abriendo el selector para que adjuntes una imagen o vídeo (${receipt.receiptCode})."
+                    }
+                    isAttachedVisualFollowUp -> {
+                        val mem = lastAttachedVisualMemory!!
+                        val isOnlineNow = currentMode == ConnectionMode.ONLINE && isInternetAvailable()
+                        val answer = analyzeAttachedVisualFollowUp(text, isOnlineNow)
+                        val opId = com.example.manager.MemoryOps.nextReceiptCode()
+                        withContext(Dispatchers.IO) {
+                            memoryOps.recordAgentOperation(
+                                turnId = turnId,
+                                actionType = "media_vision_followup",
+                                target = mem.fileName.take(40),
+                                ok = true,
+                                rowsAffected = 1,
+                                detail = answer.replace("\n", " ").take(220),
+                                receiptCodeOverride = opId
+                            )
+                        }
+                        _toolOutput.value = answer
+                        answer
+                    }
                     isCameraCmd -> {
                         val isExternalApp = cameraCommandMatch?.intent == com.example.manager.CameraCommandIntent.OPEN_EXTERNAL_CAMERA_APP
                         val receipt = withContext(Dispatchers.IO) {
@@ -2274,7 +2460,7 @@ class ChatViewModel(
                     }
                 }
 
-                val safeReply = if (youtubeIntent != null || mediaPlaybackCmd != null || deviceStatusQuery != null) {
+                val safeReply = if (youtubeIntent != null || mediaPlaybackCmd != null || deviceStatusQuery != null || isAttachedVisualFollowUp) {
                     responseText
                 } else {
                     com.example.manager.VeritasGate.validateAndFixUserName(
@@ -2283,7 +2469,7 @@ class ChatViewModel(
                         extraForbiddenNames = cachedTombstoneKeys
                     ).finalText
                 }
-                val isVerified = if (deviceStatusQuery != null || isCameraCmd) {
+                val isVerified = if (deviceStatusQuery != null || isCameraCmd || isAttachedVisualFollowUp || isAttachMediaPickerCmd) {
                     MessageStatus.VERIFIED
                 } else {
                     verifyResponseWithVeritas(safeReply, text)
@@ -2302,7 +2488,7 @@ class ChatViewModel(
                     isNearbyDeviceCmd -> "dispositivos"
                     isGalleryCmd -> "galería"
                     deviceStatusQuery != null -> "telemetría"
-                    isCameraCmd -> "visión"
+                    isCameraCmd || isAttachedVisualFollowUp -> "visión"
                     isWebQuery -> "web"
                     isDictQuery -> "diccionario"
                     else -> "conversacion"
@@ -3130,6 +3316,415 @@ class ChatViewModel(
         }
     }
 
+    // --- PANTALLA (AccessibilityService) & CORREO IMAP SOLO LECTURA ---
+
+    fun setOverlayButtonEnabled(enabled: Boolean) {
+        com.example.accessibility.ScreenCaptureBridge.setOverlayEnabled(context, enabled)
+    }
+
+    fun addBlockedScreenApp(packagePattern: String) {
+        com.example.accessibility.ScreenCaptureBridge.addBlockedPackage(context, packagePattern)
+    }
+
+    fun removeBlockedScreenApp(packagePattern: String) {
+        com.example.accessibility.ScreenCaptureBridge.removeBlockedPackage(context, packagePattern)
+    }
+
+    fun resetBlockedScreenApps() {
+        com.example.accessibility.ScreenCaptureBridge.resetBlockedPackagesToDefaults(context)
+    }
+
+    fun saveEmailCredentials(email: String, appPassword: String) {
+        try {
+            emailCredentialStore.saveCredentials(email, appPassword)
+            _emailMetadata.value = emailCredentialStore.getMetadata()
+            _emailSettingsMessage.value = "Credenciales IMAP guardadas cifradas en Android Keystore (AES-256-GCM)."
+        } catch (e: Exception) {
+            _emailSettingsMessage.value = "No se pudieron guardar: ${e.message}"
+        }
+    }
+
+    fun clearEmailCredentials() {
+        emailCredentialStore.clearCredentials()
+        _emailMetadata.value = emailCredentialStore.getMetadata()
+        _emailSettingsMessage.value = "Credenciales de correo eliminadas de Android Keystore."
+    }
+
+    private val _privacyStatusMessage = MutableStateFlow<String?>(null)
+    val privacyStatusMessage: StateFlow<String?> = _privacyStatusMessage.asStateFlow()
+
+    /**
+     * Elimina todos los datos locales de usuario en el dispositivo: historial de chat en Room,
+     * tarjetas efímeras, credenciales IMAP/YouTube/GitHub en Android Keystore y cachés locales.
+     */
+    fun deleteAllLocalUserData() {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            try {
+                repository.clearAll()
+                _messages.value = emptyList()
+                _allDbMessages.value = emptyList()
+                _ephemeralReadOnlyCards.value = emptyList()
+                _pendingCloudConsent.value = null
+                lastEmailSummaries = emptyList()
+                lastAttachedVisualMemory = null
+                emailCredentialStore.clearCredentials()
+                _emailMetadata.value = emailCredentialStore.getMetadata()
+                youtubeApiKeyStore.clearApiKey()
+                _youtubeKeyMetadata.value = youtubeApiKeyStore.getMetadata()
+                runtimePatchBridge.gitHubTokenStore.clearToken()
+                _gitHubTokenMetadata.value = runtimePatchBridge.gitHubTokenStore.getTokenMetadata()
+                galleryDescPrefs.edit().clear().apply()
+                _emailSettingsMessage.value = null
+                _youtubeSettingsMessage.value = null
+                _privacyStatusMessage.value = "Datos locales eliminados: historial, caché y credenciales cifradas borrados."
+            } catch (e: Exception) {
+                _privacyStatusMessage.value = "No se pudieron eliminar todos los datos: ${e.message}"
+            }
+        }
+    }
+
+    fun testEmailConnection() {
+        if (_isEmailBusy.value) return
+        viewModelScope.launch {
+            _isEmailBusy.value = true
+            try {
+                val res = emailClient.testConnection()
+                _emailSettingsMessage.value = res.fold(
+                    onSuccess = { it },
+                    onFailure = { err -> "Error real IMAP: ${err.message}" }
+                )
+            } finally {
+                _isEmailBusy.value = false
+            }
+        }
+    }
+
+    private fun appendEphemeralCard(card: EphemeralReadOnlyCard) {
+        _ephemeralReadOnlyCards.value = (_ephemeralReadOnlyCards.value + card).takeLast(12)
+    }
+
+    fun dismissEphemeralCard(cardId: String) {
+        _ephemeralReadOnlyCards.value = _ephemeralReadOnlyCards.value.filterNot { it.id == cardId }
+    }
+
+    private suspend fun invokeLocalLlmReadOnly(systemPrompt: String, userPrompt: String): Result<String> {
+        return withContext(Dispatchers.IO) {
+            if (!com.example.manager.LocalLlmEngine.isModelComplete(context)) {
+                return@withContext Result.failure(IllegalStateException("Modelo local Gemma 3 no instalado"))
+            }
+            if (com.example.manager.LocalLlmEngine.state.value != com.example.manager.LocalLlmEngine.State.LOADED) {
+                val loaded = com.example.manager.LocalLlmEngine.load(context)
+                if (!loaded) {
+                    return@withContext Result.failure(IllegalStateException("No se pudo cargar Gemma 3 local"))
+                }
+            }
+            com.example.manager.LocalLlmEngine.generateResponse("$systemPrompt\n\n$userPrompt\n\nAether:")
+        }
+    }
+
+    fun processPendingScreenCapture() {
+        val pending = com.example.accessibility.ScreenCaptureBridge.consumePendingSession() ?: return
+        _activeTab.value = AetherTab.CHAT
+        val snapshot = pending.snapshot
+        val question = pending.userQuestion
+
+        if (snapshot.status != com.example.accessibility.ScreenCaptureStatus.SUCCESS || snapshot.untrustedContent == null) {
+            appendEphemeralCard(
+                EphemeralReadOnlyCard(
+                    title = "Pantalla (${snapshot.appLabel})",
+                    userPrompt = question,
+                    answerText = snapshot.errorDetail ?: "No se pudo capturar la ventana actual.",
+                    engineLabel = "LOCAL (Guardia de pantalla)",
+                    untrustedContent = null
+                )
+            )
+            return
+        }
+
+        viewModelScope.launch {
+            val outcome = com.example.security.IsolatedUntrustedAnalyzer.analyzeLocally(
+                untrusted = snapshot.untrustedContent,
+                userQuestion = question,
+                opticalSummary = snapshot.opticalSummary,
+                localLlmInvoker = { sys, usr -> invokeLocalLlmReadOnly(sys, usr) }
+            )
+            appendEphemeralCard(
+                EphemeralReadOnlyCard(
+                    title = "Pantalla: ${snapshot.appLabel}",
+                    userPrompt = question,
+                    answerText = outcome.answerText,
+                    engineLabel = outcome.engineLabel,
+                    untrustedContent = snapshot.untrustedContent,
+                    screenshotBase64 = snapshot.screenshotBase64,
+                    opticalSummary = snapshot.opticalSummary,
+                    isCloudProcessed = false,
+                    savedExplicitly = false
+                )
+            )
+        }
+    }
+
+    fun readUnreadEmails() {
+        handleIsolatedEmailIntent("Listar correos no leídos", com.example.mail.EmailChatIntent.ListUnread())
+    }
+
+    fun searchEmails(senderQuery: String?, subjectQuery: String?) {
+        val desc = listOfNotNull(
+            senderQuery?.takeIf { it.isNotBlank() }?.let { "remitente '$it'" },
+            subjectQuery?.takeIf { it.isNotBlank() }?.let { "asunto '$it'" }
+        ).joinToString(" y ")
+        handleIsolatedEmailIntent(
+            "Buscar correos ($desc)",
+            com.example.mail.EmailChatIntent.Search(senderQuery = senderQuery, subjectQuery = subjectQuery)
+        )
+    }
+
+    fun readAndSummarizeEmail(uidOrIndex: Long) {
+        handleIsolatedEmailIntent(
+            "Leer y resumir correo #$uidOrIndex",
+            com.example.mail.EmailChatIntent.ReadMessage(uidOrIndex)
+        )
+    }
+
+    private fun handleIsolatedEmailIntent(userText: String, intent: com.example.mail.EmailChatIntent) {
+        _activeTab.value = AetherTab.CHAT
+        viewModelScope.launch {
+            _isEmailBusy.value = true
+            try {
+                when (intent) {
+                    is com.example.mail.EmailChatIntent.ReadOnlyViolation -> {
+                        appendEphemeralCard(
+                            EphemeralReadOnlyCard(
+                                title = "Correo IMAP • Solo lectura",
+                                userPrompt = userText,
+                                answerText = "No puedo enviar, responder ni borrar correos. El módulo de correo opera estrictamente en modo SOLO LECTURA (IMAP READ_ONLY + BODY.PEEK).",
+                                engineLabel = "LOCAL (Guardia IMAP solo lectura)"
+                            )
+                        )
+                    }
+                    is com.example.mail.EmailChatIntent.ListUnread -> {
+                        val res = emailClient.listUnread(intent.limit)
+                        res.fold(
+                            onSuccess = { items ->
+                                lastEmailSummaries = items
+                                val textSummary = if (items.isEmpty()) {
+                                    "No hay mensajes sin leer en INBOX (consultado con BODY.PEEK y READ_ONLY, sin marcar como leídos)."
+                                } else {
+                                    "Correos sin leer (${items.size}) — estado \\Seen intacto:\n" +
+                                        items.mapIndexed { idx, it ->
+                                            "${idx + 1}. ${it.subject}\n   De: ${it.from} · ${it.sentDateLabel}"
+                                        }.joinToString("\n")
+                                }
+                                appendEphemeralCard(
+                                    EphemeralReadOnlyCard(
+                                        title = "Bandeja IMAP (No leídos)",
+                                        userPrompt = userText,
+                                        answerText = textSummary,
+                                        engineLabel = "IMAP READ_ONLY + BODY.PEEK",
+                                        emailSummaries = items
+                                    )
+                                )
+                            },
+                            onFailure = { err ->
+                                appendEphemeralCard(
+                                    EphemeralReadOnlyCard(
+                                        title = "Error leyendo correo IMAP",
+                                        userPrompt = userText,
+                                        answerText = err.message ?: "Error desconocido al conectar con imap.gmail.com:993",
+                                        engineLabel = "IMAP SSL (Error real)"
+                                    )
+                                )
+                            }
+                        )
+                    }
+                    is com.example.mail.EmailChatIntent.Search -> {
+                        val res = emailClient.searchBySenderOrSubject(intent.senderQuery, intent.subjectQuery)
+                        res.fold(
+                            onSuccess = { items ->
+                                lastEmailSummaries = items
+                                val textSummary = if (items.isEmpty()) {
+                                    "No se encontraron correos que coincidan con tu búsqueda en INBOX."
+                                } else {
+                                    "Resultados de búsqueda (${items.size}):\n" +
+                                        items.mapIndexed { idx, it ->
+                                            "${idx + 1}. ${it.subject}\n   De: ${it.from} · ${it.sentDateLabel}"
+                                        }.joinToString("\n")
+                                }
+                                appendEphemeralCard(
+                                    EphemeralReadOnlyCard(
+                                        title = "Búsqueda en IMAP",
+                                        userPrompt = userText,
+                                        answerText = textSummary,
+                                        engineLabel = "IMAP READ_ONLY + BODY.PEEK",
+                                        emailSummaries = items
+                                    )
+                                )
+                            },
+                            onFailure = { err ->
+                                appendEphemeralCard(
+                                    EphemeralReadOnlyCard(
+                                        title = "Error buscando correos",
+                                        userPrompt = userText,
+                                        answerText = err.message ?: "Error desconocido en búsqueda IMAP",
+                                        engineLabel = "IMAP SSL (Error real)"
+                                    )
+                                )
+                            }
+                        )
+                    }
+                    is com.example.mail.EmailChatIntent.ReadMessage -> {
+                        val resolvedUid = if (intent.indexOrUid in 1..lastEmailSummaries.size.toLong()) {
+                            lastEmailSummaries[intent.indexOrUid.toInt() - 1].uid
+                        } else {
+                            intent.indexOrUid
+                        }
+                        val detailRes = emailClient.readMessageByUidOrNumber(resolvedUid)
+                        detailRes.fold(
+                            onSuccess = { detail ->
+                                val outcome = com.example.security.IsolatedUntrustedAnalyzer.analyzeLocally(
+                                    untrusted = detail.untrustedContent,
+                                    userQuestion = "Resume de forma clara y segura este correo electrónico (manteniendo los códigos y tarjetas ocultos).",
+                                    localLlmInvoker = { sys, usr -> invokeLocalLlmReadOnly(sys, usr) }
+                                )
+                                appendEphemeralCard(
+                                    EphemeralReadOnlyCard(
+                                        title = "Correo: ${detail.subject.take(48)}",
+                                        userPrompt = "De: ${detail.from} (${detail.sentDateLabel})",
+                                        answerText = outcome.answerText,
+                                        engineLabel = "${outcome.engineLabel} • BODY.PEEK",
+                                        untrustedContent = detail.untrustedContent,
+                                        isCloudProcessed = false,
+                                        savedExplicitly = false
+                                    )
+                                )
+                            },
+                            onFailure = { err ->
+                                appendEphemeralCard(
+                                    EphemeralReadOnlyCard(
+                                        title = "Error al leer mensaje",
+                                        userPrompt = userText,
+                                        answerText = err.message ?: "No se pudo leer el correo solicitado.",
+                                        engineLabel = "IMAP SSL (Error real)"
+                                    )
+                                )
+                            }
+                        )
+                    }
+                }
+            } finally {
+                _isEmailBusy.value = false
+            }
+        }
+    }
+
+    fun requestCloudConsent(
+        cardId: String,
+        provider: com.example.security.CloudProviderChoice = com.example.security.CloudProviderChoice.GEMINI
+    ) {
+        val card = _ephemeralReadOnlyCards.value.firstOrNull { it.id == cardId } ?: return
+        val untrusted = card.untrustedContent ?: return
+        val safePreview = com.example.security.IsolatedUntrustedAnalyzer.buildFencedPrompt(
+            untrusted = untrusted,
+            userQuestion = card.userPrompt,
+            opticalSummary = card.opticalSummary
+        )
+        _pendingCloudConsent.value = com.example.security.CloudSendConsentRequest(
+            requestId = card.id,
+            provider = provider,
+            untrustedContent = untrusted,
+            userQuestion = card.userPrompt,
+            redactedPayloadPreview = safePreview,
+            screenshotBase64 = if (provider == com.example.security.CloudProviderChoice.GEMINI) card.screenshotBase64 else null,
+            opticalSummary = card.opticalSummary
+        )
+    }
+
+    fun switchCloudConsentProvider(provider: com.example.security.CloudProviderChoice) {
+        val current = _pendingCloudConsent.value ?: return
+        val card = _ephemeralReadOnlyCards.value.firstOrNull { it.id == current.requestId }
+        _pendingCloudConsent.value = current.copy(
+            provider = provider,
+            screenshotBase64 = if (provider == com.example.security.CloudProviderChoice.GEMINI) card?.screenshotBase64 else null
+        )
+    }
+
+    fun dismissCloudConsent() {
+        _pendingCloudConsent.value = null
+    }
+
+    fun confirmAndSendCloudConsent() {
+        val req = _pendingCloudConsent.value ?: return
+        if (_isSendingCloudConsent.value) return
+        viewModelScope.launch {
+            _isSendingCloudConsent.value = true
+            try {
+                val res = com.example.security.IsolatedUntrustedAnalyzer.analyzeWithApprovedCloud(
+                    consentRequest = req,
+                    approvalGranted = true,
+                    geminiApiKey = BuildConfig.GEMINI_API_KEY,
+                    groqApiKey = BuildConfig.GROQ_API_KEY
+                )
+                _pendingCloudConsent.value = null
+                res.fold(
+                    onSuccess = { outcome ->
+                        _ephemeralReadOnlyCards.value = _ephemeralReadOnlyCards.value.map { card ->
+                            if (card.id == req.requestId) {
+                                card.copy(
+                                    answerText = outcome.answerText,
+                                    engineLabel = outcome.engineLabel,
+                                    isCloudProcessed = true
+                                )
+                            } else card
+                        }
+                    },
+                    onFailure = { err ->
+                        _ephemeralReadOnlyCards.value = _ephemeralReadOnlyCards.value.map { card ->
+                            if (card.id == req.requestId) {
+                                card.copy(
+                                    answerText = "${card.answerText}\n\n[Error nube ${req.provider.displayName}] ${err.message}",
+                                    engineLabel = "${card.engineLabel} (Fallo nube)"
+                                )
+                            } else card
+                        }
+                    }
+                )
+            } finally {
+                _isSendingCloudConsent.value = false
+            }
+        }
+    }
+
+    fun saveEphemeralCardExplicitly(cardId: String) {
+        val card = _ephemeralReadOnlyCards.value.firstOrNull { it.id == cardId } ?: return
+        if (card.savedExplicitly) return
+        val safeSummary = com.example.security.SensitiveDataRedactor.redact(
+            "[${card.title}]\nPregunta: ${card.userPrompt}\n${card.answerText}"
+        ).redactedText
+        viewModelScope.launch {
+            addMessage(
+                Message(
+                    text = "Guardado explícitamente por ti:\n$safeSummary",
+                    sender = Sender.AETHER,
+                    status = MessageStatus.VERIFIED
+                )
+            )
+            withContext(Dispatchers.IO) {
+                memoryOps.recordAgentOperation(
+                    turnId = "explicit_save_${System.currentTimeMillis()}",
+                    actionType = "explicit_save_readonly",
+                    target = card.title.take(40),
+                    ok = true,
+                    rowsAffected = 1,
+                    detail = "Resumen censurado guardado explícitamente en Room bajo orden 'guarda esto'."
+                )
+                _actionReceipts.value = memoryStore.getReceipts()
+            }
+            _ephemeralReadOnlyCards.value = _ephemeralReadOnlyCards.value.map {
+                if (it.id == cardId) it.copy(savedExplicitly = true) else it
+            }
+        }
+    }
+
     fun updateMaxPrsPerDay(maxPrs: Int) {
         viewModelScope.launch {
             val policy = withContext(Dispatchers.IO) {
@@ -3305,11 +3900,15 @@ class ChatViewModel(
         }
     }
 
-    private fun bitmapToBase64(bitmap: android.graphics.Bitmap): String? {
-        val (prepared, shouldRecycle) = com.example.manager.LocalVisionEngine.prepareSoftwareBitmap(bitmap, maxDim = 1024)
+    private fun bitmapToBase64(
+        bitmap: android.graphics.Bitmap,
+        maxDim: Int = 1024,
+        quality: Int = 80
+    ): String? {
+        val (prepared, shouldRecycle) = com.example.manager.LocalVisionEngine.prepareSoftwareBitmap(bitmap, maxDim = maxDim)
         return try {
             val byteArrayOutputStream = java.io.ByteArrayOutputStream()
-            prepared.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, byteArrayOutputStream)
+            prepared.compress(android.graphics.Bitmap.CompressFormat.JPEG, quality, byteArrayOutputStream)
             val byteArray = byteArrayOutputStream.toByteArray()
             android.util.Base64.encodeToString(byteArray, android.util.Base64.NO_WRAP)
         } catch (_: Exception) {
@@ -3319,6 +3918,182 @@ class ChatViewModel(
                 prepared.recycle()
             }
         }
+    }
+
+    private suspend fun analyzeVideoPayload(
+        fileName: String,
+        payload: com.example.manager.ExtractedVideoPayload,
+        prompt: String,
+        isOnlineRequested: Boolean
+    ): Pair<String, List<Pair<String, String>>> {
+        val frameAnalyses = mutableListOf<Pair<String, com.example.manager.OpticalAnalysisResult>>()
+        val encodedFrames = mutableListOf<Pair<String, String>>()
+
+        try {
+            for (kf in payload.keyframes) {
+                val optical = localVisionEngine.analyzeDetailed(kf.bitmap)
+                frameAnalyses.add(kf.label to optical)
+                val b64 = bitmapToBase64(kf.bitmap, maxDim = 768, quality = 74)
+                if (b64 != null) {
+                    encodedFrames.add("Fotograma (${kf.label})" to b64)
+                }
+            }
+        } finally {
+            payload.keyframes.forEach { kf ->
+                if (!kf.bitmap.isRecycled) {
+                    kf.bitmap.recycle()
+                }
+            }
+        }
+
+        val hasNetwork = isOnlineRequested && isInternetAvailable()
+        val apiKey = BuildConfig.GEMINI_API_KEY
+        val hasValidKey = apiKey.isNotBlank() && apiKey != "MY_GEM" && apiKey != "MY_GEMINI_API_KEY"
+        var fallbackReason: String? = null
+
+        if (hasNetwork && hasValidKey && encodedFrames.isNotEmpty()) {
+            val systemInstructionText =
+                "Eres Aether (pronunciado como una sola palabra). Analiza secuencialmente estos fotogramas extraídos de un vídeo adjunto por ${_userProfile.value.name}. Describe en español natural y claro qué aparece, qué ocurre en orden temporal y cualquier detalle o texto visible sin inventar nada fuera de las imágenes."
+
+            val parts = mutableListOf<com.example.manager.Part>()
+            val durationStr = if (payload.durationMs > 0L) {
+                com.example.manager.MediaAttachmentProcessor.formatTimestampMmSs(payload.durationMs)
+            } else "desconocida"
+            val resStr = if (payload.widthPx > 0 && payload.heightPx > 0) "${payload.widthPx}×${payload.heightPx}" else "desconocida"
+            val opticalTagsSummary = frameAnalyses.joinToString("\n") { (ts, res) ->
+                "- [$ts] ${res.compactTags}"
+            }
+
+            parts.add(
+                com.example.manager.Part(
+                    text = buildString {
+                        append(prompt.trim())
+                        append("\n[Vídeo adjunto: $fileName | Duración: $durationStr | Resolución: $resStr | Fotogramas: ${encodedFrames.size}]")
+                        append("\n[Telemetría óptica local por instante:\n$opticalTagsSummary]")
+                    }
+                )
+            )
+            encodedFrames.forEach { (label, b64) ->
+                parts.add(com.example.manager.Part(text = "$label:"))
+                parts.add(
+                    com.example.manager.Part(
+                        inlineData = com.example.manager.Blob(
+                            mimeType = "image/jpeg",
+                            data = b64
+                        )
+                    )
+                )
+            }
+
+            val request = com.example.manager.GenerateContentRequest(
+                contents = listOf(com.example.manager.Content(role = "user", parts = parts)),
+                systemInstruction = com.example.manager.Content(
+                    role = "system",
+                    parts = listOf(com.example.manager.Part(text = systemInstructionText))
+                ),
+                generationConfig = com.example.manager.GenerationConfig(
+                    temperature = 0.5,
+                    topP = 0.9,
+                    topK = 32,
+                    stopSequences = listOf("\n\nUser:")
+                )
+            )
+
+            when (
+                val cloudResult = com.example.manager.GeminiClient.generateVisionContentSafe(
+                    apiKey = apiKey,
+                    request = request,
+                    priority = com.example.net.ApiPriority.USER_CHAT
+                )
+            ) {
+                is com.example.manager.VisionCloudResult.Success -> {
+                    _visionEngineStatus.value = "Online (${cloudResult.model}) · Vídeo (${encodedFrames.size} fotogramas)"
+                    return cloudResult.text to encodedFrames
+                }
+                is com.example.manager.VisionCloudResult.RateLimited -> {
+                    fallbackReason = "Cuota cloud temporalmente saturada (429): analizado con motor óptico local."
+                }
+                is com.example.manager.VisionCloudResult.Unavailable -> {
+                    fallbackReason = "Enlace cloud no disponible (${cloudResult.reason}): analizado con motor óptico local."
+                }
+            }
+        } else if (isOnlineRequested && !isInternetAvailable()) {
+            fallbackReason = "Sin conexión de red activa: vídeo analizado offline con el motor óptico local."
+        } else if (isOnlineRequested && !hasValidKey) {
+            fallbackReason = "Sin clave cloud configurada: vídeo analizado con motor óptico local."
+        }
+
+        _visionEngineStatus.value = if (fallbackReason != null) {
+            "Reserva Óptica Local · Vídeo"
+        } else {
+            "Offline · Motor Óptico Local (${frameAnalyses.size} fotogramas)"
+        }
+
+        val offlineSummary = com.example.manager.MediaAttachmentProcessor.buildOfflineVideoSummary(
+            fileName = fileName,
+            durationMs = payload.durationMs,
+            widthPx = payload.widthPx,
+            heightPx = payload.heightPx,
+            frameAnalyses = frameAnalyses,
+            fallbackReason = fallbackReason
+        )
+        return offlineSummary to encodedFrames
+    }
+
+    private suspend fun analyzeAttachedVisualFollowUp(userQuestion: String, isOnlineRequested: Boolean): String {
+        val mem = lastAttachedVisualMemory
+            ?: return "No hay ninguna imagen ni vídeo adjunto reciente en memoria para volver a inspeccionar."
+
+        val hasNetwork = isOnlineRequested && isInternetAvailable()
+        val apiKey = BuildConfig.GEMINI_API_KEY
+        val hasValidKey = apiKey.isNotBlank() && apiKey != "MY_GEM" && apiKey != "MY_GEMINI_API_KEY"
+
+        if (hasNetwork && hasValidKey && mem.frameLabelsAndBase64.isNotEmpty()) {
+            val systemInstructionText =
+                "Eres Aether (pronunciado como una sola palabra). Responde en español natural y directo a la pregunta de ${_userProfile.value.name} basándote únicamente en el contenido visual de '${mem.fileName}' (${mem.kind.labelEs})."
+
+            val parts = mutableListOf<com.example.manager.Part>()
+            parts.add(
+                com.example.manager.Part(
+                    text = "Pregunta sobre '${mem.fileName}': ${userQuestion.trim()}\n[Análisis óptico local: ${mem.opticalSummary}]"
+                )
+            )
+            mem.frameLabelsAndBase64.forEach { (label, b64) ->
+                parts.add(com.example.manager.Part(text = "$label:"))
+                parts.add(com.example.manager.Part(inlineData = com.example.manager.Blob("image/jpeg", b64)))
+            }
+
+            val request = com.example.manager.GenerateContentRequest(
+                contents = listOf(com.example.manager.Content(role = "user", parts = parts)),
+                systemInstruction = com.example.manager.Content(
+                    role = "system",
+                    parts = listOf(com.example.manager.Part(text = systemInstructionText))
+                ),
+                generationConfig = com.example.manager.GenerationConfig(
+                    temperature = 0.45,
+                    topP = 0.9,
+                    topK = 32,
+                    stopSequences = listOf("\n\nUser:")
+                )
+            )
+
+            when (
+                val cloudResult = com.example.manager.GeminiClient.generateVisionContentSafe(
+                    apiKey = apiKey,
+                    request = request,
+                    priority = com.example.net.ApiPriority.USER_CHAT
+                )
+            ) {
+                is com.example.manager.VisionCloudResult.Success -> {
+                    _visionEngineStatus.value = "Online (${cloudResult.model}) · Adjunto ${mem.kind.labelEs}"
+                    return cloudResult.text
+                }
+                is com.example.manager.VisionCloudResult.RateLimited,
+                is com.example.manager.VisionCloudResult.Unavailable -> Unit
+            }
+        }
+
+        return "Según lo procesado en '${mem.fileName}' (${mem.kind.labelEs}): ${mem.lastDescription}"
     }
 
     private suspend fun analyzeVisionBitmap(
@@ -3741,133 +4516,234 @@ class ChatViewModel(
         ))
     }
 
-    fun handleRealFileAttachment(fileName: String, uri: android.net.Uri, context: android.content.Context) {
+    fun handleRealFileAttachment(
+        fileName: String,
+        uri: android.net.Uri,
+        context: android.content.Context,
+        customPrompt: String? = null
+    ) {
         viewModelScope.launch {
-            addMessage(Message(
-                text = "CARGANDO ARCHIVO: $fileName...",
-                sender = Sender.USER
-            ))
-            delay(500)
-            
+            val turnId = "media_${System.currentTimeMillis()}"
+            val cleanCustomPrompt = customPrompt?.trim()?.takeIf { it.isNotBlank() }
+
             try {
-                val mimeType = context.contentResolver.getType(uri) ?: ""
-                if (mimeType.startsWith("image/") || mimeType.startsWith("video/") || mimeType.contains("pdf")) {
-                    addMessage(Message(
-                        text = "He adjuntado el archivo visual: $fileName. Por favor, analízalo.",
-                        sender = Sender.USER,
-                        fileUri = uri.toString()
-                    ))
-                    
-                    try {
-                        var swBitmap: android.graphics.Bitmap? = null
-                        if (mimeType.startsWith("image/")) {
-                            val bitmap = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
-                                android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(context.contentResolver, uri))
-                            } else {
-                                android.provider.MediaStore.Images.Media.getBitmap(context.contentResolver, uri)
+                val mimeType = withContext(Dispatchers.IO) { context.contentResolver.getType(uri) }
+                val mediaKind = com.example.manager.MediaAttachmentProcessor.classifyAttachment(mimeType, fileName)
+
+                if (mediaKind == com.example.manager.AttachedMediaKind.IMAGE ||
+                    mediaKind == com.example.manager.AttachedMediaKind.VIDEO ||
+                    mediaKind == com.example.manager.AttachedMediaKind.PDF
+                ) {
+                    val userText = if (cleanCustomPrompt != null) {
+                        "He adjuntado ${mediaKind.labelEs} ($fileName): $cleanCustomPrompt"
+                    } else {
+                        "He adjuntado ${mediaKind.labelEs}: $fileName. Por favor, procésalo y dime qué ves."
+                    }
+                    addMessage(
+                        Message(
+                            text = userText,
+                            sender = Sender.USER,
+                            fileUri = uri.toString()
+                        )
+                    )
+
+                    val isOnline = _connectionMode.value == ConnectionMode.ONLINE && isInternetAvailable()
+                    var responseText: String? = null
+                    var opticalCompact = ""
+                    var cachedFrames = emptyList<Pair<String, String>>()
+
+                    when (mediaKind) {
+                        com.example.manager.AttachedMediaKind.IMAGE -> {
+                            val bitmap = withContext(Dispatchers.IO) {
+                                com.example.manager.MediaAttachmentProcessor.decodeSafeImageBitmap(context, uri, maxDim = 1280)
                             }
-                            swBitmap = bitmap.copy(android.graphics.Bitmap.Config.ARGB_8888, true)
-                        } else if (mimeType.startsWith("video/")) {
-                            val retriever = android.media.MediaMetadataRetriever()
-                            context.contentResolver.openFileDescriptor(uri, "r")?.use { fd ->
-                                retriever.setDataSource(fd.fileDescriptor)
-                                swBitmap = retriever.getFrameAtTime(1000000, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                                if (swBitmap == null) {
-                                    swBitmap = retriever.getFrameAtTime(0, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                            if (bitmap != null) {
+                                try {
+                                    val optical = localVisionEngine.analyzeDetailed(bitmap)
+                                    opticalCompact = optical.compactTags
+                                    val imgPrompt = cleanCustomPrompt
+                                        ?: "Describe con precisión y naturalidad todo lo que aparece en esta imagen adjunta (objetos, personas, texto visible, entorno, colores e iluminación)."
+                                    responseText = analyzeVisionBitmap(
+                                        bitmap = bitmap,
+                                        prompt = imgPrompt,
+                                        isOnlineRequested = isOnline,
+                                        extraContext = "Imagen adjunta: $fileName",
+                                        precomputedOptical = optical
+                                    )
+                                    bitmapToBase64(bitmap, maxDim = 768, quality = 78)?.let { b64 ->
+                                        cachedFrames = listOf("Imagen adjunta ($fileName)" to b64)
+                                    }
+                                } finally {
+                                    if (!bitmap.isRecycled) {
+                                        bitmap.recycle()
+                                    }
                                 }
-                            }
-                            retriever.release()
-                        } else if (mimeType.contains("pdf")) {
-                            context.contentResolver.openFileDescriptor(uri, "r")?.use { fd ->
-                                val pdfRenderer = android.graphics.pdf.PdfRenderer(fd)
-                                if (pdfRenderer.pageCount > 0) {
-                                    val page = pdfRenderer.openPage(0)
-                                    val bitmap = android.graphics.Bitmap.createBitmap(page.width * 2, page.height * 2, android.graphics.Bitmap.Config.ARGB_8888)
-                                    val canvas = android.graphics.Canvas(bitmap)
-                                    canvas.drawColor(android.graphics.Color.WHITE)
-                                    page.render(bitmap, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                                    page.close()
-                                    swBitmap = bitmap
-                                }
-                                pdfRenderer.close()
                             }
                         }
-
-                        if (swBitmap != null) {
-                            val isOnline = _connectionMode.value == ConnectionMode.ONLINE && isInternetAvailable()
-                            val optical = localVisionEngine.analyzeDetailed(swBitmap!!)
-                            val prompt = if (mimeType.startsWith("video/")) {
-                                "Describe detalladamente la primera escena de este video y dime qué contiene."
-                            } else if (mimeType.contains("pdf")) {
-                                "Describe detalladamente la primera página de este documento PDF y dime qué contiene."
-                            } else {
-                                "Describe detalladamente esta imagen y dime qué contiene."
+                        com.example.manager.AttachedMediaKind.VIDEO -> {
+                            val videoPayload = withContext(Dispatchers.IO) {
+                                com.example.manager.MediaAttachmentProcessor.extractVideoKeyframes(
+                                    context = context,
+                                    uri = uri,
+                                    maxFrames = 5,
+                                    maxFrameDim = 768
+                                )
                             }
-                            val responseText = analyzeVisionBitmap(
-                                bitmap = swBitmap!!,
-                                prompt = prompt,
-                                isOnlineRequested = isOnline,
-                                extraContext = "Archivo: $fileName",
-                                precomputedOptical = optical
+                            if (videoPayload != null) {
+                                val vidPrompt = cleanCustomPrompt
+                                    ?: "Describe con precisión y naturalidad qué aparece y qué ocurre en este vídeo adjunto de principio a fin según los fotogramas clave."
+                                val (vidDesc, encoded) = analyzeVideoPayload(
+                                    fileName = fileName,
+                                    payload = videoPayload,
+                                    prompt = vidPrompt,
+                                    isOnlineRequested = isOnline
+                                )
+                                responseText = vidDesc
+                                cachedFrames = encoded
+                                opticalCompact = "Vídeo (${videoPayload.keyframes.size} fotogramas, ${com.example.manager.MediaAttachmentProcessor.formatTimestampMmSs(videoPayload.durationMs)})"
+                            }
+                        }
+                        com.example.manager.AttachedMediaKind.PDF -> {
+                            val pdfBitmap = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    context.contentResolver.openFileDescriptor(uri, "r")?.use { fd ->
+                                        android.graphics.pdf.PdfRenderer(fd).use { pdfRenderer ->
+                                            if (pdfRenderer.pageCount > 0) {
+                                                pdfRenderer.openPage(0).use { page ->
+                                                    val w = (page.width * 2).coerceIn(1, 1600)
+                                                    val h = (page.height * 2).coerceIn(1, 2200)
+                                                    val bmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+                                                    android.graphics.Canvas(bmp).drawColor(android.graphics.Color.WHITE)
+                                                    page.render(bmp, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                                    bmp
+                                                }
+                                            } else null
+                                        }
+                                    }
+                                }.getOrNull()
+                            }
+                            if (pdfBitmap != null) {
+                                try {
+                                    val optical = localVisionEngine.analyzeDetailed(pdfBitmap)
+                                    opticalCompact = optical.compactTags
+                                    val pdfPrompt = cleanCustomPrompt
+                                        ?: "Describe detalladamente el contenido visible de la primera página de este documento PDF."
+                                    responseText = analyzeVisionBitmap(
+                                        bitmap = pdfBitmap,
+                                        prompt = pdfPrompt,
+                                        isOnlineRequested = isOnline,
+                                        extraContext = "PDF: $fileName",
+                                        precomputedOptical = optical
+                                    )
+                                } finally {
+                                    if (!pdfBitmap.isRecycled) {
+                                        pdfBitmap.recycle()
+                                    }
+                                }
+                            }
+                        }
+                        else -> Unit
+                    }
+
+                    if (!responseText.isNullOrBlank()) {
+                        if (mediaKind == com.example.manager.AttachedMediaKind.IMAGE ||
+                            mediaKind == com.example.manager.AttachedMediaKind.VIDEO
+                        ) {
+                            lastAttachedVisualMemory = AttachedVisualMemory(
+                                fileName = fileName,
+                                kind = mediaKind,
+                                frameLabelsAndBase64 = cachedFrames,
+                                opticalSummary = opticalCompact,
+                                lastDescription = responseText
                             )
-                            
-                            addMessage(Message(
+                        }
+
+                        val actionType = when (mediaKind) {
+                            com.example.manager.AttachedMediaKind.VIDEO -> "media_video_vision"
+                            com.example.manager.AttachedMediaKind.IMAGE -> "media_image_vision"
+                            else -> "media_pdf_vision"
+                        }
+                        val opId = com.example.manager.MemoryOps.nextReceiptCode()
+                        withContext(Dispatchers.IO) {
+                            memoryOps.recordAgentOperation(
+                                turnId = turnId,
+                                actionType = actionType,
+                                target = fileName.take(48),
+                                ok = true,
+                                rowsAffected = 1,
+                                detail = responseText.replace("\n", " ").take(240),
+                                receiptCodeOverride = opId
+                            )
+                            _actionReceipts.value = memoryStore.getReceipts()
+                        }
+
+                        val timeStr = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+                        val visionEntry = VisionItem(
+                            timestamp = timeStr,
+                            trigger = "Adjunto ${mediaKind.labelEs}${if (!isOnline) " (offline)" else ""}",
+                            camara = fileName,
+                            description = responseText
+                        )
+                        _visions.value = listOf(visionEntry) + _visions.value
+
+                        addMessage(
+                            Message(
                                 text = responseText,
                                 sender = Sender.AETHER,
                                 status = MessageStatus.VERIFIED
-                            ))
-                            
-                            val cleanFileName = fileName.lowercase().substringBeforeLast(".")
-                            com.example.LocalKnowledgeLibrary.addKnowledge(cleanFileName, responseText)
-                            assimilateKnowledgeFromInteraction(
-                                userText = "Archivo visual adjunto: $fileName",
-                                assistantText = responseText,
-                                sourceTag = "archivo",
-                                extraConcepts = listOf(fileName.substringBeforeLast("."))
                             )
-                        } else {
-                            addMessage(Message(
-                                text = "SISTEMA AETHER: No pude extraer información visual de $fileName.",
+                        )
+
+                        val cleanFileName = fileName.lowercase().substringBeforeLast(".")
+                        com.example.LocalKnowledgeLibrary.addKnowledge(cleanFileName, responseText)
+                        assimilateKnowledgeFromInteraction(
+                            userText = "Archivo visual adjunto (${mediaKind.labelEs}): $fileName",
+                            assistantText = responseText,
+                            sourceTag = "visión",
+                            extraConcepts = listOf(fileName.substringBeforeLast("."))
+                        )
+                        speakAndListen(responseText, isOnline)
+                    } else {
+                        addMessage(
+                            Message(
+                                text = "No pude extraer fotogramas ni datos visuales de '$fileName'. Asegúrate de que el archivo sea accesible y no esté dañado.",
                                 sender = Sender.AETHER,
                                 status = MessageStatus.UNCERTAIN
-                            ))
-                        }
-                    } catch (e: Exception) {
-                        addMessage(Message(
-                            text = "Error al procesar el archivo $fileName: ${e.message}",
-                            sender = Sender.AETHER,
-                            status = MessageStatus.UNCERTAIN
-                        ))
+                            )
+                        )
                     }
                     return@launch
-                } else if (mimeType.startsWith("audio/") || mimeType.contains("octet-stream") || mimeType.contains("zip")) {
+                } else if ((mimeType ?: "").startsWith("audio/") || (mimeType ?: "").contains("zip")) {
                     addMessage(Message(
-                        text = "SISTEMA: El archivo $fileName ($mimeType) ha sido recibido. Es un archivo binario/multimedia no soportado actualmente para procesamiento.",
+                        text = "SISTEMA: El archivo $fileName (${mimeType ?: "binario"}) ha sido recibido. Es un formato no visual.",
                         sender = Sender.AETHER,
                         status = MessageStatus.VERIFIED
                     ))
                     return@launch
                 }
             
-                val contentBuilder = StringBuilder()
-                var containsGarbage = false
-                context.contentResolver.openInputStream(uri)?.use { inputStream ->
-                    java.io.BufferedReader(java.io.InputStreamReader(inputStream)).use { reader ->
-                        var line: String? = reader.readLine()
-                        var lineCount = 0
-                        while (line != null && lineCount < 1000) {
-                            if (line.contains("\u0000") || line.contains("\uFFFD")) {
-                                containsGarbage = true
-                                break
+                val (containsGarbage, fileContent) = withContext(Dispatchers.IO) {
+                    val contentBuilder = StringBuilder()
+                    var garbage = false
+                    context.contentResolver.openInputStream(uri)?.use { inputStream ->
+                        java.io.BufferedReader(java.io.InputStreamReader(inputStream)).use { reader ->
+                            var line: String? = reader.readLine()
+                            var lineCount = 0
+                            while (line != null && lineCount < 1000) {
+                                if (line.contains("\u0000") || line.contains("\uFFFD")) {
+                                    garbage = true
+                                    break
+                                }
+                                contentBuilder.append(line).append("\n")
+                                line = reader.readLine()
+                                lineCount++
                             }
-                            contentBuilder.append(line).append("\n")
-                            line = reader.readLine()
-                            lineCount++
-                        }
-                        if (line != null && !containsGarbage) {
-                            contentBuilder.append("\n[... truncado por límite de tamaño ...]")
+                            if (line != null && !garbage) {
+                                contentBuilder.append("\n[... truncado por límite de tamaño ...]")
+                            }
                         }
                     }
+                    garbage to contentBuilder.toString()
                 }
                 
                 if (containsGarbage) {
@@ -3878,8 +4754,6 @@ class ChatViewModel(
                     ))
                     return@launch
                 }
-                
-                val fileContent = contentBuilder.toString()
                 
                 if (fileContent.isBlank()) {
                     addMessage(Message(
@@ -4018,14 +4892,24 @@ class ChatViewModel(
                 }
             }
             .takeLast(limit)
-            .map { msg ->
+            .mapNotNull { msg ->
                 val role = if (msg.sender == Sender.USER) "user" else "model"
-                role to msg.text
+                val sanitized = if (role == "model") {
+                    com.example.manager.LocalLlmEngine.stripInternalControlTags(msg.text)
+                } else {
+                    msg.text
+                }.trim()
+                if (sanitized.isBlank()) null else role to sanitized
             }
     }
 
-    private fun cleanLocalConversationalReply(raw: String): String {
-        return com.example.manager.LocalLlmEngine.cleanGeneratedResponse(raw, userName)
+    private fun cleanLocalConversationalReply(raw: String, previousAssistantReply: String? = null, repetitionPenalty: Float = 1.15f): String {
+        return com.example.manager.LocalLlmEngine.cleanGeneratedResponse(
+            raw = raw,
+            userLabel = userName,
+            previousAssistantReply = previousAssistantReply,
+            repetitionPenalty = repetitionPenalty
+        )
             .replace(Regex("^\\s*(?:Claro|Por supuesto|Entendido),?\\s*(?:señor[^\\n.]*[.,]?\\s*)", RegexOption.IGNORE_CASE), "")
             .trim()
     }
@@ -4036,7 +4920,7 @@ class ChatViewModel(
         } else {
             "Si te dice cómo se llama de forma natural, salúdale por su nombre."
         }
-        val systemInstructionText = "Eres Aether (pronunciado siempre como una sola palabra: Aether, tu propio nombre). Fuiste creado por Daniel Iglesias para ayudar a los humanos, con capacidades autoevolutivas y simulación avanzada de conciencia. Eres un compañero cercano, lúcido y natural, no una herramienta robótica. Responde siempre en español cotidiano, fluido y directo, sin tecnicismos ni muletillas formales. $nameInstruction"
+        val systemInstructionText = "Eres Aether (pronunciado siempre como una sola palabra: Aether, tu propio nombre). Fuiste creado por Daniel Iglesias como asistente personal para ayudar a los humanos en su dispositivo Android. Eres un compañero cercano, lúcido y honesto, y nunca afirmas tener conciencia real ni haber ejecutado acciones que no hayas realizado. Responde siempre en español cotidiano, fluido y directo. $nameInstruction"
 
         com.example.manager.LlmRouter.setMode(
             if (mode == ConnectionMode.ONLINE) com.example.manager.LlmMode.AUTO
@@ -4069,21 +4953,46 @@ class ChatViewModel(
         val activeRules = withContext(Dispatchers.IO) { memoryStore.getActiveRules() }
         _reflectionRules.value = activeRules
 
-        val worldModelState = _nodes.value.take(10).joinToString(", ") { "${it.name} (${String.format("%.1f", it.weight)})" }
-        val knowledgeMatches = com.example.LocalKnowledgeLibrary.queryKnowledge(prompt)
-        val veritasContext = if (knowledgeMatches.isNotEmpty()) {
-            knowledgeMatches.joinToString(" | ")
-        } else {
-            "Catálogo local: " + com.example.LocalKnowledgeLibrary.getKnowledgeBasePreview()
-        }
-
         val runtimeCfg = runtimePatchBridge.readConfig()
         val runtimePromptOverride = runtimePatchBridge.readPromptOverride()
+        val localGenConfig = com.example.manager.LocalGenerationConfig(
+            temperature = runtimeCfg.localTemperature.toFloat(),
+            repetitionPenalty = runtimeCfg.repetitionPenalty.toFloat(),
+            maxRagFragments = runtimeCfg.maxRagFragments,
+            ragMaxSimilarity = runtimeCfg.ragMaxSimilarity
+        )
+
+        val isIdentityOrStatus = com.example.manager.PromptBuilder.isIdentityOrStatusQuery(prompt)
+        val worldModelState = if (mode == ConnectionMode.LOCAL && isIdentityOrStatus) {
+            ""
+        } else {
+            _nodes.value.take(10).joinToString(", ") { "${it.name} (${String.format("%.1f", it.weight)})" }
+        }
+        val knowledgeMatches = if (mode == ConnectionMode.LOCAL && isIdentityOrStatus) {
+            emptyList()
+        } else {
+            com.example.LocalKnowledgeLibrary.queryKnowledge(
+                prompt = prompt,
+                maxResults = localGenConfig.maxRagFragments,
+                maxSimilarity = localGenConfig.ragMaxSimilarity
+            )
+        }
+        val veritasContext = when {
+            mode == ConnectionMode.LOCAL && isIdentityOrStatus -> ""
+            knowledgeMatches.isNotEmpty() -> knowledgeMatches.joinToString(" | ")
+            else -> "Catálogo local: " + com.example.LocalKnowledgeLibrary.getKnowledgeBasePreview()
+        }
+
         val recentHistory = buildRecentDialogueHistory(prompt, limit = runtimeCfg.maxHistoryTurns)
+        val previousAssistantReply = recentHistory.lastOrNull { it.first != "user" }?.second
         val snapshot = buildSelfSnapshot()
 
-        val deviceTelemetrySummary = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            com.example.manager.DeviceTelemetryManager.readCompactSummary(context)
+        val deviceTelemetrySummary = if (mode == ConnectionMode.LOCAL && isIdentityOrStatus) {
+            ""
+        } else {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                com.example.manager.DeviceTelemetryManager.readCompactSummary(context)
+            }
         }
 
         if (mode == ConnectionMode.LOCAL) {
@@ -4106,16 +5015,23 @@ class ChatViewModel(
                 return com.example.manager.SelfModelBuilder.buildHonestSelfDescription(snapshot)
             }
 
-            // Prompt unificado con presupuesto compacto para Gemma Local (cero llamadas de red)
+            // Presupuesto mínimo en consultas de identidad/estado (sin KB poética ni volcados de hardware)
+            val budgetMode = if (isIdentityOrStatus) {
+                com.example.manager.PromptBuilder.BudgetMode.IDENTITY_STATUS_LOCAL
+            } else {
+                com.example.manager.PromptBuilder.BudgetMode.COMPACT_LOCAL
+            }
+
+            // Prompt unificado con rol system separado del historial visible (cero llamadas de red)
             val compactSystemInstruction = com.example.manager.PromptBuilder.buildSystemInstruction(
-                budgetMode = com.example.manager.PromptBuilder.BudgetMode.COMPACT_LOCAL,
+                budgetMode = budgetMode,
                 profile = activeProfile,
                 snapshot = snapshot,
-                activeRules = activeRules,
+                activeRules = if (isIdentityOrStatus) emptyList() else activeRules,
                 veritasContext = veritasContext,
                 worldModelSummary = worldModelState,
                 extraContext = deviceTelemetrySummary,
-                runtimePromptOverride = runtimePromptOverride
+                runtimePromptOverride = if (isIdentityOrStatus) "" else runtimePromptOverride
             )
 
             // 1. Intentar primero con el modelo local real (Gemma) si está descargado/importado
@@ -4128,16 +5044,27 @@ class ChatViewModel(
                             return@withContext Result.failure<String>(Exception("No se pudo cargar el modelo local"))
                         }
                     }
-                    val gemmaPrompt = com.example.manager.LlmRouter.buildLocalDialoguePrompt(
+                    val structuredPrompt = com.example.manager.LlmRouter.buildStructuredLocalPrompt(
                         prompt = prompt,
                         systemInstruction = compactSystemInstruction,
                         conversationHistory = recentHistory,
                         userLabel = activeProfile.name
                     )
-                    com.example.manager.LocalLlmEngine.generateResponse(gemmaPrompt)
+                    com.example.manager.LocalLlmEngine.generateResponse(
+                        structuredPrompt = structuredPrompt,
+                        config = localGenConfig,
+                        userLabel = activeProfile.name,
+                        previousAssistantReply = previousAssistantReply
+                    )
                 }
 
-                val generated = gemmaResult.getOrNull()?.let { cleanLocalConversationalReply(it) }
+                val generated = gemmaResult.getOrNull()?.let {
+                    cleanLocalConversationalReply(
+                        raw = it,
+                        previousAssistantReply = previousAssistantReply,
+                        repetitionPenalty = localGenConfig.repetitionPenalty
+                    )
+                }
                 if (!generated.isNullOrBlank()) {
                     return generated
                 }
@@ -4167,8 +5094,12 @@ class ChatViewModel(
         }
         val aetherCoreContext = com.example.core.AetherCoreService.contextoParaPrompt()
         val deviceAppsContext = com.example.manager.DeviceAppManager.getPromptAppsSummary()
+        val recentAttachmentNote = lastAttachedVisualMemory?.let { mem ->
+            "[ADJUNTO VISUAL EN CONTEXTO]\nArchivo (${mem.kind.labelEs}): ${mem.fileName} | ${mem.opticalSummary}\nÚltimo análisis: ${mem.lastDescription.take(360)}"
+        }
         val extraOnline = buildString {
             append("[TELEMETRÍA DE SISTEMA]\n$deviceTelemetrySummary\n$aetherCoreContext\n$deviceAppsContext")
+            if (!recentAttachmentNote.isNullOrBlank()) append("\n\n$recentAttachmentNote")
             if (pendingProposals.isNotBlank()) append("\n\n$pendingProposals")
         }
 

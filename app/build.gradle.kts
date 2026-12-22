@@ -10,16 +10,12 @@ android {
   namespace = "com.example"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
-  val ciVersionCode = providers.gradleProperty("versionCode").orNull?.toIntOrNull()
-  val ciVersionName = providers.gradleProperty("versionName").orNull?.takeIf { it.isNotBlank() }
-  val resolvedVersionCode = maxOf(181, ciVersionCode ?: 181)
-
   defaultConfig {
     applicationId = "com.daniiglesias.aether.app"
     minSdk = 26
     targetSdk = 36
-    versionCode = resolvedVersionCode
-    versionName = ciVersionName ?: "$resolvedVersionCode.0"
+    versionCode = 183
+    versionName = "183.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -43,7 +39,8 @@ android {
   buildTypes {
     release {
       isCrunchPngs = false
-      isMinifyEnabled = false
+      isMinifyEnabled = true
+      isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       signingConfig = signingConfigs.getByName("release")
     }
@@ -63,7 +60,34 @@ android {
     compose = true
     buildConfig = true
   }
+  packaging {
+    resources {
+      excludes += setOf(
+        "META-INF/NOTICE.md",
+        "META-INF/NOTICE",
+        "META-INF/LICENSE.md",
+        "META-INF/LICENSE",
+        "META-INF/DEPENDENCIES"
+      )
+    }
+  }
   testOptions { unitTests { isIncludeAndroidResources = true } }
+}
+
+val ciVersionCode = providers.gradleProperty("versionCode").orNull?.toIntOrNull()
+val ciVersionName = providers.gradleProperty("versionName").orNull?.takeIf { it.isNotBlank() }
+if (ciVersionCode != null || ciVersionName != null) {
+  androidComponents {
+    onVariants { variant ->
+      val resolvedCiCode = maxOf(183, ciVersionCode ?: 183)
+      variant.outputs.forEach { output ->
+        output.versionCode.set(resolvedCiCode)
+        if (ciVersionName != null) {
+          output.versionName.set(ciVersionName)
+        }
+      }
+    }
+  }
 }
 
 // Configure the Secrets Gradle Plugin to use .env and .env.example files
@@ -111,6 +135,8 @@ dependencies {
   implementation(libs.okhttp)
   // implementation(libs.play.services.location)
   implementation(libs.retrofit)
+  implementation(libs.android.mail)
+  implementation(libs.android.activation)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)

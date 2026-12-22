@@ -15,6 +15,17 @@ enum class LlmMode {
     AUTO, LOCAL_ONLY, CLOUD_ONLY
 }
 
+data class LocalDialogueMessage(
+    val role: String,
+    val content: String
+)
+
+data class LocalDialoguePrompt(
+    val systemInstruction: String,
+    val messages: List<LocalDialogueMessage>,
+    val rawPromptText: String
+)
+
 object LlmRouter {
     val currentMode = MutableStateFlow(LlmMode.AUTO)
     val activeEngine = MutableStateFlow("ONLINE")
@@ -36,6 +47,67 @@ object LlmRouter {
         }
     }
 
+    fun buildStructuredLocalPrompt(
+        prompt: String,
+        systemInstruction: String,
+        conversationHistory: List<Pair<String, String>> = emptyList(),
+        userLabel: String = "Usuario"
+    ): LocalDialoguePrompt {
+        val cleanSystem = systemInstruction
+            .replace("<start_of_turn>", "")
+            .replace("<end_of_turn>", "")
+            .trim()
+        val cleanUserPrompt = prompt
+            .replace("<start_of_turn>", "")
+            .replace("<end_of_turn>", "")
+            .trim()
+
+        val messages = mutableListOf<LocalDialogueMessage>()
+        if (cleanSystem.isNotBlank()) {
+            messages.add(LocalDialogueMessage(role = "system", content = cleanSystem))
+        }
+
+        conversationHistory.takeLast(8).forEach { (role, text) ->
+            val normalizedRole = if (role == "user") "user" else "model"
+            val sanitized = LocalLlmEngine.stripInternalControlTags(
+                text.replace("<start_of_turn>", "").replace("<end_of_turn>", "")
+            ).replace("\n", " ").take(280).trim()
+            if (sanitized.isNotBlank()) {
+                messages.add(LocalDialogueMessage(role = normalizedRole, content = sanitized))
+            }
+        }
+
+        messages.add(LocalDialogueMessage(role = "user", content = cleanUserPrompt))
+
+        val sb = StringBuilder()
+        messages.forEach { msg ->
+            when (msg.role) {
+                "system" -> {
+                    sb.append("<start_of_turn>system\n")
+                    sb.append(msg.content)
+                    sb.append("\n<end_of_turn>\n")
+                }
+                "user" -> {
+                    sb.append("<start_of_turn>user\n")
+                    sb.append(msg.content)
+                    sb.append("\n<end_of_turn>\n")
+                }
+                else -> {
+                    sb.append("<start_of_turn>model\n")
+                    sb.append(msg.content)
+                    sb.append("\n<end_of_turn>\n")
+                }
+            }
+        }
+        sb.append("<start_of_turn>model\n")
+
+        return LocalDialoguePrompt(
+            systemInstruction = cleanSystem,
+            messages = messages,
+            rawPromptText = sb.toString()
+        )
+    }
+
     fun buildLocalDialoguePrompt(
         prompt: String,
         systemInstruction: String,
@@ -48,8 +120,14 @@ object LlmRouter {
         if (conversationHistory.isNotEmpty()) {
             sb.append("Conversación reciente:\n")
             conversationHistory.takeLast(8).forEach { (role, text) ->
-                val speaker = if (role == "user") userLabel else "Aether"
-                sb.append("$speaker: ${text.replace("\n", " ").take(280).trim()}\n")
+                val sanitized = LocalLlmEngine.stripInternalControlTags(text)
+                    .replace("\n", " ")
+                    .take(280)
+                    .trim()
+                if (sanitized.isNotBlank()) {
+                    val speaker = if (role == "user") userLabel else "Aether"
+                    sb.append("$speaker: $sanitized\n")
+                }
             }
             sb.append("\n")
         }
@@ -65,7 +143,8 @@ object LlmRouter {
         priority: ApiPriority,
         apiKey: String,
         conversationHistory: List<Pair<String, String>> = emptyList(),
-        userLabel: String = "Usuario"
+        userLabel: String = "Usuario",
+        localConfig: LocalGenerationConfig = LocalGenerationConfig()
     ): Result<String> {
         val mode = currentMode.value
         val batteryPct = getBatteryPercentage(context)
@@ -83,7 +162,10 @@ object LlmRouter {
             val contents = mutableListOf<Content>()
             conversationHistory.takeLast(8).forEach { (role, text) ->
                 val geminiRole = if (role == "user") "user" else "model"
-                contents.add(Content(role = geminiRole, parts = listOf(Part(text = text))))
+                val sanitized = if (geminiRole == "model") LocalLlmEngine.stripInternalControlTags(text) else text
+                if (sanitized.isNotBlank()) {
+                    contents.add(Content(role = geminiRole, parts = listOf(Part(text = sanitized))))
+                }
             }
             if (conversationHistory.isEmpty() || conversationHistory.last().second != prompt) {
                 contents.add(Content(role = "user", parts = listOf(Part(text = prompt))))
@@ -111,13 +193,19 @@ object LlmRouter {
                         return@withContext Result.failure(Exception("Modelo local no descargado o fallo de memoria (OOM)"))
                     }
                 }
-                val fullPrompt = buildLocalDialoguePrompt(
+                val structuredPrompt = buildStructuredLocalPrompt(
                     prompt = prompt,
                     systemInstruction = systemInstruction,
                     conversationHistory = conversationHistory,
                     userLabel = userLabel
                 )
-                LocalLlmEngine.generateResponse(fullPrompt)
+                val previousAssistantReply = conversationHistory.lastOrNull { it.first != "user" }?.second
+                LocalLlmEngine.generateResponse(
+                    structuredPrompt = structuredPrompt,
+                    config = localConfig,
+                    userLabel = userLabel,
+                    previousAssistantReply = previousAssistantReply
+                )
             }
         }
 

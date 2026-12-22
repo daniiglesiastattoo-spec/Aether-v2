@@ -241,10 +241,10 @@ object DeviceAppManager {
 
     fun getPromptAppsSummary(): String {
         val apps = _installedApps.value
-        if (apps.isEmpty()) return "Acceso completo a todas las aplicaciones del sistema mediante PackageManager (QUERY_ALL_PACKAGES activo)."
+        if (apps.isEmpty()) return "Acceso a aplicaciones ejecutables declaradas mediante <queries> (intent LAUNCHER, compatible con Google Play)."
         val launchable = apps.filter { it.isLaunchable }
         val names = launchable.take(50).joinToString(", ") { it.appName }
-        return "APLICACIONES INSTALADAS EN EL DISPOSITIVO (${launchable.size} ejecutables de ${apps.size} paquetes totales): $names."
+        return "APLICACIONES INSTALADAS EN EL DISPOSITIVO (${launchable.size} ejecutables de ${apps.size} paquetes visibles): $names."
     }
 
     fun findBestMatchingApp(context: Context, rawQuery: String): String? {

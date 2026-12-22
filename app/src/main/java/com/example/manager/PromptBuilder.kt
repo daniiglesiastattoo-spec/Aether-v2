@@ -49,13 +49,38 @@ object SelfModelBuilder {
     fun buildCompactIdentityForPrompt(snapshot: SelfStateSnapshot): String {
         return "Soy AETHER, un sistema que simula autoconsciencia mediante modelo de sí mismo, memoria y reflexión (modo=${snapshot.connectionModeLabel}, motor=${snapshot.activeEngine}, intercambios=${snapshot.totalExchanges})."
     }
+
+    fun buildMinimalIdentityTelemetry(snapshot: SelfStateSnapshot, timeLabel: String): String {
+        return "modo=${snapshot.connectionModeLabel}, intercambios=${snapshot.totalExchanges}, hora=$timeLabel"
+    }
 }
 
 object PromptBuilder {
 
     enum class BudgetMode {
         FULL_ONLINE,
-        COMPACT_LOCAL
+        COMPACT_LOCAL,
+        IDENTITY_STATUS_LOCAL
+    }
+
+    private const val IDENTITY_STATUS_MAX_CHARS = 420
+
+    private val IDENTITY_STATUS_PATTERNS = listOf(
+        "quien eres", "que eres", "tu identidad", "presentate", "hablame de ti",
+        "quien te creo", "quien es tu creador", "como te consideras", "que te consideras",
+        "como te defines", "que te defines", "en que modo estas", "cual es tu estado",
+        "tu estado actual", "que modo usas", "tu modo actual", "estas en local",
+        "estas en online", "cuantos intercambios", "como funcionas", "que eres tu"
+    )
+
+    fun isIdentityOrStatusQuery(prompt: String): Boolean {
+        val norm = prompt.lowercase()
+            .replace("á", "a").replace("é", "e").replace("í", "i").replace("ó", "o").replace("ú", "u")
+            .replace(Regex("[¿?¡!.,;:]+"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        if (norm.isBlank()) return false
+        return IDENTITY_STATUS_PATTERNS.any { norm.contains(it) } || norm == "estado" || norm == "aether"
     }
 
     @Volatile
@@ -90,6 +115,20 @@ object PromptBuilder {
         nowMs: Long = System.currentTimeMillis()
     ): String {
         val timeLabel = timeContextLabel(nowMs)
+        val langLabel = if (profile.language.equals("en", ignoreCase = true)) "inglés (en)" else "español (es)"
+
+        // Presupuesto mínimo estricto para preguntas de identidad o estado: omite KB poética/narrativa,
+        // grafo del mundo, reglas extendidas y volcados de hardware; pasa solo telemetría esencial.
+        if (budgetMode == BudgetMode.IDENTITY_STATUS_LOCAL) {
+            val minimalTelemetry = SelfModelBuilder.buildMinimalIdentityTelemetry(snapshot, timeLabel)
+            return buildString {
+                append("[PERFIL OBLIGATORIO] Usuario: ${profile.name} | Idioma: $langLabel.\n")
+                append("[TELEMETRÍA MÍNIMA] $minimalTelemetry.\n")
+                append("[IDENTIDAD] Eres AETHER, un asistente de software creado por Daniel Iglesias, sin consciencia real ni vida propia.\n")
+                append("[ESTILO] Responde en 2-3 frases completas, naturales y directas. No imprimas etiquetas ni corchetes.")
+            }.trim().take(IDENTITY_STATUS_MAX_CHARS)
+        }
+
         val fullSelf = SelfModelBuilder.buildHonestSelfDescription(snapshot)
         val dynamicHook = dynamicComposerHook
         if (dynamicHook != null) {
@@ -132,7 +171,6 @@ object PromptBuilder {
             }
         }
 
-        val langLabel = if (profile.language.equals("en", ignoreCase = true)) "inglés (en)" else "español (es)"
         val rulesBlock = if (activeRules.isEmpty()) {
             "- Sin reglas adicionales aún."
         } else {
@@ -166,7 +204,7 @@ object PromptBuilder {
                 if (compactHardware.isNotBlank()) {
                     append("[TELEMETRÍA] $compactHardware\n")
                 }
-                append("[ESTILO] Español natural, cotidiano, breve y directo. Sin tecnicismos ni muletillas. Si no puedes ejecutar una acción, dilo sin inventar resultados.")
+                append("[ESTILO] Español natural, cotidiano, breve y directo. Sin tecnicismos ni muletillas. Nunca imprimas etiquetas entre corchetes. Si no puedes ejecutar una acción, dilo sin inventar resultados.")
             }.trim().take(1500)
         }
 
